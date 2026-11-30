@@ -756,7 +756,7 @@ impl Journal {
                     uploader: play.artist.clone(),
                     duration: play.duration.map(Duration::from_secs),
                     album: play.album.clone(),
-                    artist_ref: None,
+                    artist_ref: None, additional_artists: Vec::new(),
                 },
                 score: 0.0,
                 plays: 0,
@@ -1020,7 +1020,7 @@ mod tests {
             uploader: artist.to_string(),
             duration: Some(Duration::from_secs(200)),
             album: None,
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
         }
     }
 

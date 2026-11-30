@@ -5,14 +5,15 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::app::{App, CardShape, MouseAction};
+use crate::app::{App, ArtistCreditSource, CardShape, MouseAction};
 use crate::source::catalog::search::Filter;
+use crate::terminal::navigation::{Icon, current as symbols};
 use crate::ui::shell;
-use crate::ui::cards::Tiles;
+use crate::ui::cards::{Tiles, artist_regions, underline_artist};
 use crate::ui::mouse::{MouseMap, MouseTarget};
 use crate::ui::palette::ambient;
 use crate::ui::player::message;
-use crate::ui::text::{focused_text, truncate};
+use crate::ui::text::{display_width, focused_text, truncate};
 
 use super::browse;
 
@@ -40,7 +41,20 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
     let mut y = filters.y;
     for (index, filter) in Filter::ALL.into_iter().enumerate() {
         let key = (index + 1).to_string();
-        let label = mouse.hinted_label(filter.label(), Some(&key), filters.width);
+        let title = if filters.width >= 72 {
+            let icon = match filter {
+                Filter::All => Icon::Search,
+                Filter::Songs => Icon::Related,
+                Filter::Artists => Icon::Artist,
+                Filter::Albums => Icon::Album,
+                Filter::Playlists => Icon::Playlist,
+                Filter::Videos => Icon::Video,
+            };
+            symbols().nerd_label(icon, filter.label())
+        } else {
+            filter.label().to_owned()
+        };
+        let label = mouse.hinted_label(&title, Some(&key), filters.width);
         let width = (label.width() as u16).min(filters.width);
         if x + width > filters.right() {
             x = filters.x;
@@ -136,11 +150,11 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
             row.width.saturating_sub(start),
             height.min(2),
         );
-        let metadata = format!(
-            "{} · {}",
-            item.kind.label().trim_end_matches('s'),
-            item.card.detail()
-        );
+        let prefix = format!("{} · ", item.kind.label().trim_end_matches('s'));
+        let detail = item.card.detail();
+        let detail = item.track.as_ref().filter(|track| !track.additional_artists.is_empty())
+            .map_or(detail.as_str(), |track| track.uploader.as_str());
+        let metadata = truncate(&format!("{prefix}{detail}"), usize::from(text.width));
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(Span::styled(
@@ -152,7 +166,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
                     }),
                 )),
                 Line::from(Span::styled(
-                    truncate(&metadata, text.width as usize),
+                    metadata.clone(),
                     Style::default().fg(Color::Gray),
                 )),
             ]),
@@ -161,6 +175,15 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
         mouse
             .targets
             .push(MouseTarget::Area(row, MouseAction::PlayTrack(index)));
+        if text.height >= 2 && let Some(visible) = metadata.strip_prefix(&prefix) {
+            let start = display_width(&prefix) as u16;
+            for (credit, offset, width) in artist_regions(visible, item.card.artist_ref.as_ref(), &item.card.additional_artists) {
+                let link = Rect::new(text.x + start + offset as u16, text.y + 1, width as u16, 1);
+                underline_artist(frame, link);
+                mouse.targets.push(MouseTarget::Area(link,
+                    MouseAction::OpenArtistCredit(ArtistCreditSource::Search(index), credit)));
+            }
+        }
     }
     app.want_art(wanted);
 }

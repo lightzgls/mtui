@@ -201,7 +201,7 @@ mod tests {
             uploader: "unknown".into(),
             duration: Some(Duration::from_secs(240)),
             album: None,
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
         };
         state.begin_track(&track, false, Some("fixture-session".into()));
         let snapshot = |seconds| Snapshot {

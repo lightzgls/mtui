@@ -42,7 +42,7 @@ fn preview_search_palette_and_player_links() {
         title: "A quieter evening".into(),
         uploader: artist.name.clone(),
         album: Some("Evening Album".into()),
-        artist_ref: Some(artist.clone()),
+        artist_ref: Some(artist.clone()), additional_artists: Vec::new(),
         duration: Some(Duration::from_secs(180)),
     };
     app.search_items = [
@@ -82,7 +82,7 @@ fn preview_search_palette_and_player_links() {
             subtitle: format!("{} • Evening Artist", kind.label().trim_end_matches('s')),
             art: None,
             duration: None,
-            artist_ref: Some(artist.clone()),
+            artist_ref: Some(artist.clone()), additional_artists: Vec::new(),
             target,
         },
         kind,
@@ -465,7 +465,7 @@ fn artist_selection_belongs_to_exactly_one_section() {
         uploader: artist.name.clone(),
         duration: Some(Duration::from_secs(468)),
         album: Some("Currents".to_string()),
-        artist_ref: Some(artist.clone()),
+        artist_ref: Some(artist.clone()), additional_artists: Vec::new(),
     };
     let mut view = ArtistView {
         requested: artist.clone(),
@@ -484,7 +484,7 @@ fn artist_selection_belongs_to_exactly_one_section() {
                     subtitle: "Artist".to_string(),
                     art: None,
                     duration: None,
-                    artist_ref: None,
+                    artist_ref: None, additional_artists: Vec::new(),
                     target: Target::Artist { artist },
                 }],
             }],
@@ -606,7 +606,7 @@ fn a_pasted_url_adopts_the_real_queue_metadata() {
         uploader: String::new(),
         duration: None,
         album: None,
-        artist_ref: None,
+        artist_ref: None, additional_artists: Vec::new(),
     });
     now.queue = vec![Track {
         id: "JhulBGMA7G4".to_string(),
@@ -614,7 +614,7 @@ fn a_pasted_url_adopts_the_real_queue_metadata() {
         uploader: "Daft Punk".to_string(),
         duration: Some(Duration::from_secs(224)),
         album: Some("Discovery".to_string()),
-        artist_ref: Some(artist.clone()),
+        artist_ref: Some(artist.clone()), additional_artists: Vec::new(),
     }];
     now.playing = Some(0);
 
@@ -667,7 +667,7 @@ fn playing() -> NowPlaying {
         uploader: "Tame Impala".to_string(),
         duration: Some(Duration::from_secs(468)),
         album: Some("Currents".to_string()),
-        artist_ref: None,
+        artist_ref: None, additional_artists: Vec::new(),
     })
 }
 
@@ -755,7 +755,7 @@ fn numbered(i: usize) -> Track {
         uploader: "Tame Impala".to_string(),
         duration: Some(Duration::from_secs(180)),
         album: None,
-        artist_ref: None,
+        artist_ref: None, additional_artists: Vec::new(),
     }
 }
 

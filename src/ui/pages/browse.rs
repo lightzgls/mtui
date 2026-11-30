@@ -1,17 +1,18 @@
 //! Search and collection pages. Only visible rows ask for thumbnail artwork.
 
 use ratatui::Frame;
+use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::app::{App, CardShape, MouseAction};
+use crate::app::{App, ArtistCreditSource, CardShape, MouseAction};
 use crate::terminal::graphics::Graphics;
 use crate::source::Track;
 use crate::source::catalog::collection::Details;
 use crate::ui::shell;
-use crate::ui::cards::{Tiles, artist_prefix_width, render_tile, underline_artist};
+use crate::ui::cards::{Tiles, artist_regions, render_tile, underline_artist};
 use crate::ui::mouse::{MouseMap, MouseTarget};
 use crate::ui::text::{clock, display_width, focused_text, truncate};
 
@@ -168,8 +169,10 @@ fn draw(
             mouse
                 .targets
                 .push(MouseTarget::Area(row, MouseAction::PlayTrack(index)));
-            if let Some(link) = artist {
-                mouse.targets.push(MouseTarget::Area(link, MouseAction::OpenTrackArtist(index)));
+            for (credit, link) in artist {
+                let action = if credit == 0 { MouseAction::OpenTrackArtist(index) }
+                    else { MouseAction::OpenArtistCredit(ArtistCreditSource::Tracks(index), credit) };
+                mouse.targets.push(MouseTarget::Area(link, action));
             }
         }
     }
@@ -197,7 +200,7 @@ pub(super) fn song_row(
     selected: bool,
     tiles: &mut Tiles<'_>,
     graphics: Graphics,
-) -> Option<Rect> {
+) -> Vec<(usize, Rect)> {
     let bg = if selected {
         Color::from_u32(0x0025_2525)
     } else {
@@ -272,12 +275,15 @@ pub(super) fn song_row(
             1,
         ),
     );
-    if text.height < 2 { return None; }
-    let artist = track.artist_ref.as_ref()?;
-    let width = artist_prefix_width(&metadata, artist, text.width)?;
-    let link = Rect::new(text.x, text.y + 1, width, 1);
-    underline_artist(frame, link);
-    Some(link)
+    if text.height < 2 { return Vec::new(); }
+    let visible = truncate(&metadata, usize::from(text.width));
+    let credit_end = visible.floor_char_boundary(visible.len().min(track.uploader.len()));
+    artist_regions(&visible[..credit_end], track.artist_ref.as_ref(), &track.additional_artists)
+        .into_iter().map(|(credit, x, width)| {
+            let link = Rect::new(text.x + x as u16, text.y + 1, width as u16, 1);
+            underline_artist(frame, link);
+            (credit, link)
+        }).collect()
 }
 
 fn collection_header(
@@ -364,22 +370,29 @@ fn collection_header(
     let y = text.y + text.height.saturating_sub(2);
     let ready = !page.busy && !page.tracks.is_empty() && page.error.is_none();
     let mut x = text.x;
-    for (label, key, action, enabled) in [
-        (" Play ", "a", MouseAction::PlayCollection, ready),
-        (" Shuffle ", "z", MouseAction::ShuffleCollection, ready),
-        (" Edit ", ".", MouseAction::OpenPageActions, !page.busy && page.error.is_none()),
+    for (label, icon, key, action, enabled) in [
+        (" Play ", Icon::Playing, "a", MouseAction::PlayCollection, ready),
+        (" Shuffle ", Icon::Shuffle, "z", MouseAction::ShuffleCollection, ready),
+        (" Edit ", Icon::Edit, ".", MouseAction::OpenPageActions, !page.busy && page.error.is_none()),
         (
             if page.error.is_some() {
                 " Retry "
             } else {
                 " Refresh "
             },
-            "r", MouseAction::RetryCollection,
+            Icon::Refresh, "r", MouseAction::RetryCollection,
             !page.busy,
         ),
     ] {
         if action == MouseAction::OpenPageActions && details.editable_entries.is_none() { continue; }
         if display_width(label) > usize::from(text.right().saturating_sub(x)) { break; }
+        let decorated;
+        let label = if symbols().nerd_enabled() && text.width >= 64 {
+            decorated = symbols().nerd_label(icon, label.trim());
+            decorated.as_str()
+        } else {
+            label
+        };
         let label = mouse.hinted_label(label, Some(key), text.right().saturating_sub(x));
         let width = label.width() as u16;
         if x + width > text.right() {
@@ -488,7 +501,7 @@ mod tests {
                 uploader: "Billie Eilish".into(),
                 duration: Some(Duration::from_secs(210)),
                 album: None,
-                artist_ref: None
+                artist_ref: None, additional_artists: Vec::new()
             };
             20
         ];
@@ -620,7 +633,7 @@ mod tests {
             uploader: uploader.into(),
             album: Some(album.into()),
             duration: Some(Duration::from_secs(seconds)),
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
         })
         .collect();
         let mut art = ArtCache::default();

@@ -273,22 +273,76 @@ pub(super) fn underline_artist(frame: &mut Frame, area: Rect) {
     }
 }
 
-pub(super) fn render_card_artist_link(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: &mut Tiles, artist: Option<&ArtistRef>) -> Option<Rect> {
-    let text = draw_card(frame, card, area, selected, tiles)?;
-    let artist = artist?;
-    if text.height < 2 { return None; }
+/// Map only fully visible credits to terminal columns. Separators are inert.
+pub(super) fn artist_regions(
+    visible: &str, primary: Option<&ArtistRef>, additional: &[ArtistRef],
+) -> Vec<(usize, usize, usize)> {
+    artist_matches(visible, primary, additional).map(|(index, range)| {
+        (index, display_width(&visible[..range.start]), display_width(&visible[range]))
+    }).collect()
+}
+
+pub(super) fn artist_spans(visible: &str, primary: Option<&ArtistRef>, additional: &[ArtistRef], style: Style) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut end = 0;
+    for (_, range) in artist_matches(visible, primary, additional) {
+        if range.start > end {
+            spans.push(Span::styled(visible[end..range.start].to_owned(), style));
+        }
+        end = range.end;
+        spans.push(Span::styled(visible[range].to_owned(), style.add_modifier(Modifier::UNDERLINED)));
+    }
+    if end < visible.len() {
+        spans.push(Span::styled(visible[end..].to_owned(), style));
+    }
+    spans
+}
+
+fn artist_matches<'a>(
+    visible: &'a str, primary: Option<&'a ArtistRef>, additional: &'a [ArtistRef],
+) -> impl Iterator<Item = (usize, std::ops::Range<usize>)> + 'a {
+    let mut end = 0;
+    primary.into_iter().chain(additional).enumerate().filter_map(move |(index, artist)| {
+        let name = artist.name.trim();
+        if name.is_empty() { return None; }
+        let (offset, _) = visible[end..].match_indices(name).find(|(offset, _)| {
+            let start = end + offset;
+            let tail = start + name.len();
+            !visible[..start].chars().next_back().is_some_and(char::is_alphanumeric)
+                && !visible[tail..].chars().next().is_some_and(char::is_alphanumeric)
+                && (start == 0 || visible.grapheme_indices(true).any(|(at, _)| at == start))
+                && (tail == visible.len() || visible.grapheme_indices(true).any(|(at, _)| at == tail))
+        })?;
+        let start = end + offset;
+        end = start + name.len();
+        Some((index, start..end))
+    })
+}
+
+pub(super) fn render_card_artist_link(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: &mut Tiles, artist: Option<&ArtistRef>, additional: &[ArtistRef]) -> Vec<(usize, Rect)> {
+    let Some(text) = draw_card(frame, card, area, selected, tiles) else { return Vec::new(); };
+    if text.height < 2 { return Vec::new(); }
     let room = text.width.saturating_sub(1);
     let start = if tiles.shape == CardShape::Text {
         let badge_width = badge_spans(card, Color::Reset).iter().map(|span| display_width(&span.content)).sum::<usize>() as u16;
-        if room <= badge_width + 3 { return None; }
+        if room <= badge_width + 3 { return Vec::new(); }
         1 + badge_width + 3
     } else { 1 };
     let detail = card.detail();
-    let lead = detail.split('•').next()?.trim();
-    let width = artist_prefix_width(lead, artist, text.width.saturating_sub(start))?;
-    let link = Rect::new(text.x + start, text.y + 1, width, 1);
-    underline_artist(frame, link);
-    Some(link)
+    let byline = if additional.is_empty() { detail.split('•').next().unwrap_or_default().trim() } else { &detail };
+    let width = text.width.saturating_sub(start);
+    if additional.is_empty() {
+        let Some(width) = artist.and_then(|artist| artist_prefix_width(byline, artist, width)) else { return Vec::new(); };
+        let link = Rect::new(text.x + start, text.y + 1, width, 1);
+        underline_artist(frame, link);
+        return vec![(0, link)];
+    }
+    artist_regions(&truncate(byline, usize::from(width)), artist, additional).into_iter()
+        .map(|(credit, offset, width)| {
+            let link = Rect::new(text.x + start + offset as u16, text.y + 1, width as u16, 1);
+            underline_artist(frame, link);
+            (credit, link)
+        }).collect()
 }
 
 pub(super) fn draw_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: &mut Tiles) -> Option<Rect> {

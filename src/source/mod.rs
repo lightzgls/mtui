@@ -109,6 +109,16 @@ pub struct Track {
     /// stable artist identities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artist_ref: Option<ArtistRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_artists: Vec<ArtistRef>,
+}
+
+pub(crate) fn artist_byline(display: &str, primary: Option<&ArtistRef>, additional: &[ArtistRef]) -> String {
+    if additional.iter().all(|artist| display.contains(&artist.name)) {
+        return display.to_owned();
+    }
+    primary.into_iter().chain(additional).map(|artist| artist.name.as_str())
+        .collect::<Vec<_>>().join(" & ")
 }
 
 impl Track {

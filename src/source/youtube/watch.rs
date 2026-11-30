@@ -635,6 +635,9 @@ fn queue(json: &Value) -> Vec<Track> {
 }
 
 fn parse_queue_row(row: &Value) -> Option<Track> {
+    let artist_runs = row.pointer("/longBylineText/runs");
+    let artist_ref = artist_runs.and_then(home::artist_ref);
+    let additional_artists = home::additional_artists(artist_runs);
     // "Artist • Album • 1.2M views", already joined for display. Split back
     // apart rather than trusted run by run, for the same reason the search
     // parser does it: a collaboration puts a separator inside the artist.
@@ -651,11 +654,8 @@ fn parse_queue_row(row: &Value) -> Option<Track> {
     Some(Track {
         id: row["videoId"].as_str()?.to_string(),
         title: row.pointer("/title/runs").and_then(home::runs_text)?,
-        uploader: fields
-            .first()
-            .copied()
-            .unwrap_or(UNKNOWN_ARTIST)
-            .to_string(),
+        uploader: crate::source::artist_byline(fields.first().copied().unwrap_or(UNKNOWN_ARTIST),
+            artist_ref.as_ref(), &additional_artists),
         // The queue states a length of its own; there is nothing to fall back
         // to here, and a row without one is a livestream.
         duration: row
@@ -669,9 +669,8 @@ fn parse_queue_row(row: &Value) -> Option<Track> {
             .or_else(|| fields.last().and_then(|year| year.parse::<u16>().ok())
                 .filter(|year| (1900..=2100).contains(year))
                 .and_then(|_| (fields.len() >= 3).then(|| fields[1].to_string()))),
-        artist_ref: row
-            .pointer("/longBylineText/runs")
-            .and_then(home::artist_ref),
+        artist_ref,
+        additional_artists,
         // A radio queue is nobody's playlist, so there is no row to remove.
     })
 }
@@ -896,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_row_keeps_its_linked_artist() {
+    fn a_queue_row_keeps_both_linked_artists() {
         let mut json = row(
             "x",
             "Let It Happen",
@@ -915,11 +914,25 @@ mod tests {
                     }
                 } }
             },
+            { "text": " • " },
+            {
+                "text": "Second Artist",
+                "navigationEndpoint": { "browseEndpoint": {
+                    "browseId": "UCsecond",
+                    "browseEndpointContextSupportedConfigs": {
+                        "browseEndpointContextMusicConfig": {
+                            "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                        }
+                    }
+                } }
+            },
             { "text": " • Currents • 2015" }
         ]);
 
         let track = queue(&json).remove(0);
         assert_eq!(track.artist_ref.unwrap().endpoint.browse_id, "UCGz-artist");
+        assert_eq!(track.additional_artists[0].endpoint.browse_id, "UCsecond");
+        assert_eq!(track.uploader, "Tame Impala & Second Artist");
     }
 
     #[test]

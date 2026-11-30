@@ -217,8 +217,8 @@ pub(super) fn track_info_rows(area: Rect) -> [Rect; 3] {
 pub(super) fn identity_byline(now: &NowPlaying, width: usize) -> Line<'static> {
     let artist = truncate(&now.artist, width);
     let used = display_width(&artist);
-    let mut spans = vec![Span::styled(artist, Style::default().fg(Color::Gray)
-        .add_modifier(if now.artist_ref.is_some() { Modifier::UNDERLINED } else { Modifier::empty() }))];
+    let mut spans = super::cards::artist_spans(&artist, now.artist_ref.as_ref(),
+        &now.additional_artists, Style::default().fg(Color::Gray));
     if let Some(album) = &now.album {
         spans.push(Span::styled(truncate(&format!(" • {album}"), width.saturating_sub(used)),
             Style::default().fg(Color::Gray).add_modifier(if now.album_route.is_some() { Modifier::UNDERLINED } else { Modifier::empty() })));
@@ -227,9 +227,13 @@ pub(super) fn identity_byline(now: &NowPlaying, width: usize) -> Line<'static> {
 }
 
 pub(super) fn register_identity_targets(mouse: &mut MouseMap, now: &NowPlaying, area: Rect) {
-    let artist_width = (display_width(&now.artist) as u16).min(area.width);
-    if now.artist_ref.is_some() && artist_width > 0 {
-        mouse.targets.push(MouseTarget::Area(Rect::new(area.x, area.y, artist_width, 1), MouseAction::OpenPlayingArtist));
+    if area.is_empty() { return; }
+    let artist = truncate(&now.artist, usize::from(area.width));
+    let artist_width = display_width(&artist) as u16;
+    for (credit, start, width) in super::cards::artist_regions(&artist, now.artist_ref.as_ref(), &now.additional_artists) {
+        let action = if credit == 0 { MouseAction::OpenPlayingArtist }
+            else { MouseAction::OpenArtistCredit(crate::app::ArtistCreditSource::Playing, credit) };
+        mouse.targets.push(MouseTarget::Area(Rect::new(area.x + start as u16, area.y, width as u16, 1), action));
     }
     if let Some(album) = &now.album {
         let start = artist_width.saturating_add(3);

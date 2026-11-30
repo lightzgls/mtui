@@ -41,7 +41,7 @@ pub(crate) use controls::menu::{account_menu_items, app_menu_items, keyboard_hel
 
 pub use browse::artist::ArtistView;
 pub use artwork::{CardShape, CoverSize, ImageBound, ImagePlan, ImageSource, PlannedImage};
-pub use controls::input::{MouseAction, POINTER_SCALE};
+pub use controls::input::{ArtistCreditSource, MouseAction, POINTER_SCALE};
 pub use controls::menu::{Menu, MenuItem, MenuPage};
 pub use browse::navigation::{Mode, View};
 pub use playback::now_playing::{NowPlaying, Panel, RelatedRow, RepeatMode, Tab};

@@ -33,7 +33,7 @@ impl State {
         let row = self.rows.get(index)?;
         Some(Track {
             id: row.id.clone(), title: row.title.clone(), uploader: row.artist.clone(),
-            album: row.album.clone(), duration: row.duration.map(Duration::from_secs), artist_ref: None,
+            album: row.album.clone(), duration: row.duration.map(Duration::from_secs), artist_ref: None, additional_artists: Vec::new(),
         })
     }
 }

@@ -530,7 +530,7 @@ mod tests {
                 subtitle: "Playlist • You • 12 songs".into(),
                 art: None,
                 duration: None,
-                artist_ref: None,
+                artist_ref: None, additional_artists: Vec::new(),
                 target: Target::Open {
                     endpoint: BrowseEndpoint::new(format!("VLplaylist-{index}")),
                 },
@@ -720,7 +720,7 @@ mod tests {
             uploader: "Artist".into(),
             album: Some("Saved album".into()),
             duration: Some(Duration::from_secs(180)),
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
         };
         let mut song = item(0);
         song.card.target = Target::Play {

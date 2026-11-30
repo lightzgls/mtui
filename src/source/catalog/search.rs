@@ -148,7 +148,7 @@ fn item(raw: &Value, category: &str) -> Option<Item> {
         if let Some(runs) = flex_runs(row, 1).and_then(Value::as_array) {
             // Ignore type/year/view-count metadata; use canonical linked names.
             if let Some(artist) = &card.artist_ref {
-                track.uploader = artist.name.clone();
+                track.uploader = crate::source::artist_byline(&artist.name, Some(artist), &card.additional_artists);
             }
             track.album = runs.iter().find_map(|run| {
                 let id = run

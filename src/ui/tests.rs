@@ -149,7 +149,7 @@ fn artist_and_album_links_match_their_clipped_byline_regions() {
     assert_eq!(mouse.action_at(12, 8), None);
     mouse.targets.clear();
     register_identity_targets(&mut mouse, &now, Rect::new(4, 8, 5, 1));
-    assert_eq!(mouse.action_at(8, 8), Some(MouseAction::OpenPlayingArtist));
+    assert_eq!(mouse.action_at(8, 8), None);
     assert_eq!(mouse.action_at(9, 8), None);
     assert!(
         identity_byline(&now, 30).spans[0]
@@ -190,7 +190,7 @@ fn queue_artist_targets_require_a_visible_linked_column() {
         artist_ref: Some(ArtistRef {
             name: "Artist".into(),
             endpoint: BrowseEndpoint::new("UCartist"),
-        }),
+        }), additional_artists: Vec::new(),
     };
     let (x, width) = queue::artist_region(&track, 50).unwrap();
     let row = queue::line(&track, false, false, 50, Color::Cyan);
@@ -251,7 +251,7 @@ fn artist_song(duration: Option<Duration>) -> ArtistSong {
             uploader: "Tame Impala".to_string(),
             duration,
             album: Some("Currents".to_string()),
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
         },
         plays: Some("120M plays".to_string()),
     }
@@ -740,7 +740,7 @@ pub(super) fn song(title: &str, subtitle: &str) -> Card {
         // their own artwork rather than one card drawn five times.
         art: Some(format!("https://example.invalid/{title}")),
         duration: None,
-        artist_ref: None,
+        artist_ref: None, additional_artists: Vec::new(),
         target: Target::Play {
             video_id: title.to_string(),
         },
@@ -753,7 +753,7 @@ fn album(title: &str, subtitle: &str) -> Card {
         subtitle: subtitle.to_string(),
         art: Some(format!("https://example.invalid/{title}")),
         duration: None,
-        artist_ref: None,
+        artist_ref: None, additional_artists: Vec::new(),
         target: Target::Open {
             endpoint: BrowseEndpoint::new(title),
         },
@@ -944,7 +944,7 @@ fn queued(title: &str, artist: &str, secs: u64) -> Track {
         uploader: artist.to_string(),
         duration: Some(Duration::from_secs(secs)),
         album: None,
-        artist_ref: None,
+        artist_ref: None, additional_artists: Vec::new(),
     }
 }
 
@@ -956,7 +956,7 @@ pub(super) fn playing() -> NowPlaying {
         uploader: "Tame Impala".to_string(),
         duration: Some(Duration::from_secs(468)),
         album: Some("Currents".to_string()),
-        artist_ref: None,
+        artist_ref: None, additional_artists: Vec::new(),
     });
     now.queue_title = "Let It Happen Mix".to_string();
     now.queue = vec![

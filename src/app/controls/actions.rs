@@ -456,7 +456,7 @@ mod tests {
             id: "first".into(),
             title: "First song".into(),
             uploader: "Artist".into(),
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
             album: None,
             duration: None,
         };

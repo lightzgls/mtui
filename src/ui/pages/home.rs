@@ -425,7 +425,7 @@ mod tests {
                     subtitle: "Artist".into(),
                     art: None,
                     duration: None,
-                    artist_ref: None,
+                    artist_ref: None, additional_artists: Vec::new(),
                     target: crate::source::catalog::home::Target::Play {
                         video_id: i.to_string(),
                     },

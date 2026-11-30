@@ -133,6 +133,7 @@ pub struct NowPlaying {
     pub title: String,
     pub artist: String,
     pub artist_ref: Option<ArtistRef>,
+    pub additional_artists: Vec<ArtistRef>,
     pub album: Option<String>,
     pub album_route: Option<(String, BrowseEndpoint)>,
     pub artwork_url: Option<String>,
@@ -233,6 +234,7 @@ impl NowPlaying {
             title: track.title.clone(),
             artist: track.uploader.clone(),
             artist_ref: track.artist_ref.clone(),
+            additional_artists: track.additional_artists.clone(),
             album: track.album.clone(),
             album_route: None,
             artwork_url: None,
@@ -352,6 +354,11 @@ impl NowPlaying {
         }
         if self.artist_ref.is_none() {
             self.artist_ref = track.artist_ref.clone();
+        }
+        if track.additional_artists.len() > self.additional_artists.len() {
+            self.artist = track.uploader.clone();
+            self.artist_ref = track.artist_ref.clone();
+            self.additional_artists.clone_from(&track.additional_artists);
         }
         if self.title == self.video_id
             || extract_video_id(&self.title).as_deref() == Some(self.video_id.as_str())

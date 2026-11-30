@@ -6,13 +6,14 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{MouseAction, NowPlaying, Tab};
+use crate::app::{ArtistCreditSource, MouseAction, NowPlaying, Tab};
 use crate::source::Track;
 use crate::ui::mouse::{MouseMap, MouseTarget};
 use crate::ui::palette::highlight;
 use crate::ui::text::{cell, display_width, focused_cell, truncate};
 
 use super::message;
+use crate::ui::cards::{artist_regions, artist_spans};
 
 const MARKER_WIDTH: usize = 3;
 const COLUMN_GAP: usize = 2;
@@ -63,6 +64,7 @@ impl Geometry {
 
 pub(super) fn register_targets(mouse: &mut MouseMap, now: &NowPlaying, area: Rect) {
     let layout = Geometry::new(now, area);
+    let columns = Columns::new(area.width.into(), &now.queue);
     for (slot, track) in now
         .queue
         .iter()
@@ -76,10 +78,11 @@ pub(super) fn register_targets(mouse: &mut MouseMap, now: &NowPlaying, area: Rec
             .targets
             .push(MouseTarget::Area(row, MouseAction::SelectPageRow(index)));
         mouse.targets.push(MouseTarget::Area(Rect { width: row.width.min(MARKER_WIDTH as u16), ..row }, MouseAction::OpenPageRow(index)));
-        if let Some((x, width)) = artist_region(track, row.width as usize) {
+        for (credit, x, width) in artist_links(track, columns) {
             mouse.targets.push(MouseTarget::Area(
                 Rect::new(row.x + x as u16, row.y, width as u16, 1),
-                MouseAction::OpenQueueArtist(index),
+                if credit == 0 { MouseAction::OpenQueueArtist(index) }
+                else { MouseAction::OpenArtistCredit(ArtistCreditSource::Queue(index), credit) },
             ));
         }
     }
@@ -98,6 +101,7 @@ pub(in crate::ui) fn render(frame: &mut Frame, now: &NowPlaying, area: Rect, acc
         Rect::new(area.x, area.y, area.width, area.height.min(1)),
     );
     let layout = Geometry::new(now, area);
+    let columns = Columns::new(width, &now.queue);
     let cursor = now.cursor[Tab::UpNext.index()].min(now.queue.len().saturating_sub(1));
     for (slot, track) in now
         .queue
@@ -108,11 +112,12 @@ pub(in crate::ui) fn render(frame: &mut Frame, now: &NowPlaying, area: Rect, acc
     {
         let index = layout.first + slot;
         frame.render_widget(
-            Paragraph::new(line(
+            Paragraph::new(row_line(
                 track,
                 index == cursor,
                 Some(index) == now.playing,
                 width,
+                columns,
                 accent,
             )),
             layout.row(slot),
@@ -121,30 +126,51 @@ pub(in crate::ui) fn render(frame: &mut Frame, now: &NowPlaying, area: Rect, acc
     now.queue.len()
 }
 
+#[derive(Clone, Copy)]
 struct Columns {
     title: usize,
     artist: usize,
+    duration: usize,
 }
 
 impl Columns {
-    fn new(track: &Track, width: usize) -> Self {
-        let available = width
-            .saturating_sub(MARKER_WIDTH + display_width(&track.duration_str()) + COLUMN_GAP + 1);
-        let artist = if available >= MIN_TITLE_WIDTH + ARTIST_WIDTH + COLUMN_GAP {
-            ARTIST_WIDTH
+    fn new(width: usize, queue: &[Track]) -> Self {
+        let duration = queue.iter().max_by_key(|track| track.duration)
+            .map_or(4, |track| track.duration_str().len().max(4));
+        let available = width.saturating_sub(MARKER_WIDTH + duration + COLUMN_GAP + 1);
+        let artist_room = available.saturating_sub(MIN_TITLE_WIDTH + COLUMN_GAP);
+        let artist = if artist_room >= ARTIST_WIDTH {
+            queue.iter()
+                .filter(|track| !track.additional_artists.is_empty())
+                .map(|track| display_width(&track.uploader) + 1)
+                .max()
+                .unwrap_or(ARTIST_WIDTH)
+                .clamp(ARTIST_WIDTH, artist_room)
         } else {
             0
         };
         let title = available.saturating_sub(artist + if artist > 0 { COLUMN_GAP } else { 0 });
-        Self { title, artist }
+        Self { title, artist, duration }
     }
 }
 
+#[cfg(test)]
 pub(in crate::ui) fn line(
     track: &Track,
     selected: bool,
     playing: bool,
     width: usize,
+    accent: Color,
+) -> Line<'static> {
+    row_line(track, selected, playing, width, Columns::new(width, std::slice::from_ref(track)), accent)
+}
+
+fn row_line(
+    track: &Track,
+    selected: bool,
+    playing: bool,
+    width: usize,
+    columns: Columns,
     accent: Color,
 ) -> Line<'static> {
     let style = if selected {
@@ -161,9 +187,12 @@ pub(in crate::ui) fn line(
             Style::default().fg(colour)
         }
     };
-    let marker = if playing { crate::terminal::navigation::current().play() } else { "›" };
+    let symbols = crate::terminal::navigation::current();
+    let marker = if playing { symbols.play() } else {
+        symbols.nerd_or(crate::terminal::navigation::Icon::Forward, "›")
+    };
     let duration = track.duration_str();
-    if width < MARKER_WIDTH + display_width(&duration) + COLUMN_GAP + 1 + 8 {
+    if columns.title < 8 {
         return Line::from(Span::styled(
             truncate(
                 &format!(" {marker} {}", track.title),
@@ -172,7 +201,6 @@ pub(in crate::ui) fn line(
             style,
         ));
     }
-    let columns = Columns::new(track, width);
     let mut spans = vec![
         Span::styled(
             format!(" {marker} "),
@@ -182,28 +210,44 @@ pub(in crate::ui) fn line(
     ];
     if columns.artist > 0 {
         spans.push(Span::styled(" ".repeat(COLUMN_GAP), style));
-        spans.push(Span::styled(
-            cell(&track.uploader, columns.artist),
-            dim(Color::Gray).add_modifier(if track.artist_ref.is_some() {
-                Modifier::UNDERLINED
-            } else {
-                Modifier::empty()
-            }),
-        ));
+        let text = cell(&track.uploader, columns.artist);
+        if has_single_credit(track) {
+            let visible = text.trim_end().to_owned();
+            let padding = text.len() - visible.len();
+            spans.push(Span::styled(visible, dim(Color::Gray).add_modifier(Modifier::UNDERLINED)));
+            spans.push(Span::styled(" ".repeat(padding), dim(Color::Gray)));
+        } else {
+            spans.extend(artist_spans(&text,
+                track.artist_ref.as_ref(), &track.additional_artists, dim(Color::Gray)));
+        }
     }
     spans.push(Span::styled(" ".repeat(COLUMN_GAP), style));
-    spans.push(Span::styled(format!("{duration} "), dim(Color::DarkGray)));
+    spans.push(Span::styled(format!("{duration:>width$} ", width = columns.duration), dim(Color::DarkGray)));
     Line::from(spans)
 }
 
-pub(in crate::ui) fn artist_region(track: &Track, width: usize) -> Option<(usize, usize)> {
-    track.artist_ref.as_ref()?;
-    let columns = Columns::new(track, width);
+fn artist_links(track: &Track, columns: Columns) -> Vec<(usize, usize, usize)> {
     if columns.artist == 0 {
-        return None;
+        return Vec::new();
     }
-    let artist_width = display_width(&truncate(&track.uploader, columns.artist.saturating_sub(1)));
-    (artist_width > 0).then_some((MARKER_WIDTH + columns.title + COLUMN_GAP, artist_width))
+    let visible = truncate(&track.uploader, columns.artist.saturating_sub(1));
+    let first = MARKER_WIDTH + columns.title + COLUMN_GAP;
+    if has_single_credit(track) {
+        return vec![(0, first, display_width(&visible))];
+    }
+    artist_regions(&visible, track.artist_ref.as_ref(), &track.additional_artists).into_iter()
+        .map(|(credit, x, width)| (credit, first + x, width)).collect()
+}
+
+fn has_single_credit(track: &Track) -> bool {
+    track.additional_artists.is_empty()
+        && track.artist_ref.as_ref().is_some_and(|artist| !artist.name.is_empty() && artist.name == track.uploader)
+}
+
+#[cfg(test)]
+pub(in crate::ui) fn artist_region(track: &Track, width: usize) -> Option<(usize, usize)> {
+    artist_links(track, Columns::new(width, std::slice::from_ref(track))).into_iter().find(|(credit, _, _)| *credit == 0)
+        .map(|(_, x, width)| (x, width))
 }
 
 #[cfg(test)]
@@ -224,7 +268,7 @@ mod tests {
             artist_ref: Some(ArtistRef {
                 name: "銀河小魚".into(),
                 endpoint: BrowseEndpoint::new("UCfixture"),
-            }),
+            }), additional_artists: Vec::new(),
         };
         let mut now = NowPlaying::new(&track);
         now.queue = (0..30)
@@ -306,6 +350,57 @@ mod tests {
                         assert_ne!(buffer[(x as u16, row.y)].symbol(), " ");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn queue_aligns_artist_credits_even_when_longer_rows_scroll_into_view() {
+        let mut now = fixture();
+        let primary = ArtistRef {
+            name: "Evening Artist".into(),
+            endpoint: BrowseEndpoint::new("UCprimary"),
+        };
+        let guest = ArtistRef {
+            name: "銀河小魚".into(),
+            endpoint: BrowseEndpoint::new("UCguest"),
+        };
+        now.queue.truncate(3);
+        now.queue[0].uploader = primary.name.clone();
+        now.queue[0].artist_ref = Some(primary.clone());
+        now.queue[1].uploader = format!("{} & {}", primary.name, guest.name);
+        now.queue[1].artist_ref = Some(primary.clone());
+        now.queue[1].additional_artists = vec![guest];
+        now.queue[1].duration = Some(Duration::from_secs(3605));
+        now.queue[2].uploader = primary.name;
+        now.queue[2].artist_ref = None;
+        now.queue[2].duration = Some(Duration::from_secs(605));
+
+        let area = Rect::new(0, 0, 62, 3);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        let mut artist_x = None;
+        for (index, duration) in ["3:00", "1:00:05", "10:05"].into_iter().enumerate() {
+            now.cursor[Tab::UpNext.index()] = index;
+            let mut mouse = MouseMap::default();
+            terminal.draw(|frame| {
+                render(frame, &now, area, Color::Cyan);
+                register_targets(&mut mouse, &now, area);
+            }).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row: String = (0..area.width).map(|x| buffer[(x, 1)].symbol()).collect();
+            assert!(row.contains("Evening Artist"));
+            let offset = (0..area.width).find(|&x| buffer[(x, 1)].symbol() == "E").unwrap();
+            assert_eq!(*artist_x.get_or_insert(offset), offset);
+            assert!(row.ends_with(&format!("{duration} ")));
+            let action = mouse.action_at(offset, 1);
+            if index < 2 {
+                assert_eq!(action, Some(MouseAction::OpenQueueArtist(index)));
+            } else {
+                assert_eq!(action, Some(MouseAction::SelectPageRow(index)));
+            }
+            if index == 1 {
+                assert_eq!(mouse.action_at(offset + 15, 1), Some(MouseAction::SelectPageRow(1)));
+                assert_eq!(mouse.action_at(offset + 17, 1), Some(MouseAction::OpenArtistCredit(ArtistCreditSource::Queue(1), 1)));
             }
         }
     }

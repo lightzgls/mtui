@@ -244,7 +244,7 @@ mod tests {
         app.view = View::Tracks;
         app.browsing_endpoint = Some(BrowseEndpoint::new("VLPLmine"));
         app.results = vec![Track { id: "same".into(), title: "Song".into(), uploader: "Artist".into(),
-            duration: None, album: None, artist_ref: None }; 2];
+            duration: None, album: None, artist_ref: None, additional_artists: Vec::new() }; 2];
         app.collection = Some(Details::default());
         assert!(!app.can_remove_playlist_entry());
         app.collection.as_mut().unwrap().editable_entries = Some(vec![Some("first".into()), Some("second".into())]);

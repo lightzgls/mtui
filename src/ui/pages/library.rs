@@ -6,13 +6,14 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, CardShape, MouseAction};
+use crate::app::{App, ArtistCreditSource, CardShape, MouseAction};
 use crate::source::catalog::library::browse::Category;
+use crate::terminal::navigation::{Icon, current as symbols};
 use crate::ui::shell;
 use crate::ui::cards::{Tiles, card_size, render_card_artist_link};
 use crate::ui::mouse::{MouseMap, MouseTarget, button_style};
 use crate::ui::palette::{ambient, highlight};
-use crate::ui::text::truncate;
+use crate::ui::text::{display_width, truncate};
 
 use super::browse;
 
@@ -50,6 +51,29 @@ fn button(
         MouseAction::NewLibraryPlaylist => Some("N".into()),
         _ => None,
     };
+    let icon = match action {
+        MouseAction::OpenLikedMusic => Some(Icon::Heart),
+        MouseAction::LibrarySort => Some(Icon::Sort),
+        MouseAction::RefreshLibrary => Some(Icon::Refresh),
+        MouseAction::LibrarySignIn => Some(Icon::SignIn),
+        _ => None,
+    };
+    let arrow;
+    let label = match label {
+        " < " | " > " if symbols().nerd_enabled() => {
+            let icon = if label == " < " { Icon::Back } else { Icon::Forward };
+            arrow = format!(" {} ", symbols().symbol(icon));
+            arrow.as_str()
+        }
+        _ => label,
+    };
+    let decorated;
+    let label = if let Some(icon) = icon.filter(|_| symbols().nerd_enabled() && display_width(label) + 2 <= usize::from(area.width)) {
+        decorated = format!(" {} ", symbols().nerd_label(icon, label.trim()));
+        &decorated
+    } else {
+        label
+    };
     frame.render_widget(
         Paragraph::new(button_style(mouse.hinted_label(label, key.as_deref(), area.width), style)).style(style),
         area,
@@ -72,7 +96,11 @@ fn categories(
     if area.width >= 72 {
         let mut x = area.x;
         for (index, category) in Category::ALL.into_iter().enumerate() {
-            let label = format!(" {} ", category.label());
+            let label = if area.width >= 84 {
+                format!(" {} ", symbols().nerd_label(category_icon(category), category.label()))
+            } else {
+                format!(" {} ", category.label())
+            };
             let key = (index + 1).to_string();
             let width = mouse.hinted_label(&label, Some(&key), area.width).width() as u16;
             button(
@@ -122,6 +150,17 @@ fn categories(
     }
 }
 
+fn category_icon(category: Category) -> Icon {
+    match category {
+        Category::All => Icon::Library,
+        Category::Playlists => Icon::Playlist,
+        Category::Songs => Icon::Related,
+        Category::Albums => Icon::Album,
+        Category::Artists => Icon::Artist,
+        Category::Subscriptions => Icon::Account,
+    }
+}
+
 pub(in crate::ui) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut MouseMap) {
     let inner = shell::inset(area);
     if inner.is_empty() {
@@ -133,11 +172,12 @@ pub(in crate::ui) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse:
     } else {
         "Not signed in"
     };
-    let new_button = " New playlist ";
+    let new_button = format!(" {} ", symbols().nerd_label(Icon::Plus, "New playlist"));
     let new_width = if app.library.connected && inner.width >= 29 {
-        mouse.hinted_label(new_button, Some("N"), inner.width).width() as u16
+        mouse.hinted_label(&new_button, Some("N"), inner.width).width() as u16
     } else { 0 };
-    let history_width = if inner.width.saturating_sub(new_width) >= 25 { 9 } else { 0 };
+    let history_button = format!(" {} ", symbols().nerd_label(Icon::History, "History"));
+    let history_width = if inner.width.saturating_sub(new_width) >= 25 { display_width(&history_button) as u16 } else { 0 };
     let title_width = inner.width.saturating_sub(new_width + history_width);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -159,11 +199,11 @@ pub(in crate::ui) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse:
     );
     if new_width > 0 {
         button(frame, mouse, Rect::new(inner.right() - new_width, inner.y, new_width, 1),
-            new_button, false, true, MouseAction::NewLibraryPlaylist, accent);
+            &new_button, false, true, MouseAction::NewLibraryPlaylist, accent);
     }
     if history_width > 0 {
         button(frame, mouse, Rect::new(inner.x + title_width, inner.y, history_width, 1),
-            " History ", false, true, MouseAction::OpenListeningHistory, accent);
+            &history_button, false, true, MouseAction::OpenListeningHistory, accent);
     }
     if inner.height < 2 {
         return;
@@ -345,15 +385,19 @@ pub(in crate::ui) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse:
                 app.graphics,
             )
         } else {
-            let artist = item.track.as_ref().and_then(|track| track.artist_ref.as_ref()).or(item.card.artist_ref.as_ref());
-            render_card_artist_link(frame, &item.card, item_area, selected == index, &mut tiles, artist)
+            let (artist, additional) = item.track.as_ref().filter(|track| track.artist_ref.is_some())
+                .map_or((item.card.artist_ref.as_ref(), item.card.additional_artists.as_slice()),
+                    |track| (track.artist_ref.as_ref(), track.additional_artists.as_slice()));
+            render_card_artist_link(frame, &item.card, item_area, selected == index, &mut tiles, artist, additional)
         };
         mouse.targets.push(MouseTarget::Area(
             item_area,
             MouseAction::OpenLibraryItem(index),
         ));
-        if let Some(link) = artist {
-            mouse.targets.push(MouseTarget::Area(link, MouseAction::OpenLibraryArtist(index)));
+        for (credit, link) in artist {
+            let action = if credit == 0 { MouseAction::OpenLibraryArtist(index) }
+                else { MouseAction::OpenArtistCredit(ArtistCreditSource::Library(index), credit) };
+            mouse.targets.push(MouseTarget::Area(link, action));
         }
     }
     let collection = app.library.collection();

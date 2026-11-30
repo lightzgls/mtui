@@ -190,6 +190,9 @@ fn song_shelf(json: &Value) -> Option<&Value> {
 }
 
 fn parse_song(row: &Value) -> Option<ArtistSong> {
+    let runs = flex_runs(row, 1);
+    let artist_ref = runs.and_then(home::artist_ref);
+    let additional_artists = home::additional_artists(runs);
     let details = flex_column(row, 1).unwrap_or_default();
     let uploader = details
         .split('•')
@@ -208,10 +211,11 @@ fn parse_song(row: &Value) -> Option<ArtistSong> {
         track: Track {
             id: home::video_id(row)?,
             title: flex_column(row, 0)?,
-            uploader,
+            uploader: crate::source::artist_byline(&uploader, artist_ref.as_ref(), &additional_artists),
             duration,
             album,
-            artist_ref: flex_runs(row, 1).and_then(home::artist_ref),
+            artist_ref,
+            additional_artists,
         },
         plays,
     })

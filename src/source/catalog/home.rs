@@ -128,6 +128,7 @@ pub struct Card {
     /// from the card target because an album can browse itself while still
     /// naming an artist the page actions can open.
     pub artist_ref: Option<ArtistRef>,
+    pub additional_artists: Vec<ArtistRef>,
     pub target: Target,
 }
 
@@ -204,10 +205,12 @@ impl Card {
         Some(Track {
             id: video_id.clone(),
             title: self.title.clone(),
-            uploader: artist(&self.subtitle).unwrap_or(UNKNOWN_ARTIST).to_string(),
+            uploader: crate::source::artist_byline(artist(&self.subtitle).unwrap_or(UNKNOWN_ARTIST),
+                self.artist_ref.as_ref(), &self.additional_artists),
             duration: self.duration,
             album: None,
             artist_ref: self.artist_ref.clone(),
+            additional_artists: self.additional_artists.clone(),
         })
     }
 
@@ -229,6 +232,7 @@ impl Card {
             art: Some(cover::thumb_url(&track.id)),
             duration: track.duration,
             artist_ref: track.artist_ref.clone(),
+            additional_artists: track.additional_artists.clone(),
             target: Target::Play {
                 video_id: track.id.clone(),
             },
@@ -937,6 +941,7 @@ fn queue(json: &Value) -> Vec<Card> {
                     .as_deref()
                     .and_then(parse_duration),
                 artist_ref: row.pointer("/longBylineText/runs").and_then(artist_ref),
+                additional_artists: additional_artists(row.pointer("/longBylineText/runs")),
                 target: Target::Play { video_id },
             })
         })
@@ -1045,6 +1050,7 @@ pub(in crate::source) fn parse_card(item: &Value) -> Option<Card> {
         let artist_hint = subtitle.split('•').any(|field| field.trim() == "Artist");
         return Some(Card {
             artist_ref: subtitle_runs.and_then(artist_ref),
+            additional_artists: additional_artists(subtitle_runs),
             target: target(&two_row["navigationEndpoint"], &title, artist_hint)?,
             title,
             duration: subtitle.split('•').map(str::trim).find_map(parse_duration),
@@ -1073,6 +1079,7 @@ pub(in crate::source) fn parse_card(item: &Value) -> Option<Card> {
                 .and_then(parse_duration)
                 .or_else(|| subtitle.split('•').map(str::trim).find_map(parse_duration)),
             artist_ref: flex_runs(row, 1).and_then(artist_ref),
+            additional_artists: additional_artists(flex_runs(row, 1)),
             subtitle,
             // A list row carries a thumbnail too, but not always: falling back
             // to the video's own means a "Quick picks" row is never the one
@@ -1169,10 +1176,17 @@ fn is_artist_endpoint(endpoint: &Value) -> bool {
     )
 }
 
-/// First linked Music artist in a run list. Collaborations keep their complete
-/// display credit; this chooses only the first stable route for navigation.
+/// Primary linked Music artist, used by commands that open one artist page.
 pub(in crate::source) fn artist_ref(runs: &Value) -> Option<ArtistRef> {
-    runs.as_array()?.iter().find_map(|run| {
+    artist_links(Some(runs)).next()
+}
+
+pub(in crate::source) fn additional_artists(runs: Option<&Value>) -> Vec<ArtistRef> {
+    artist_links(runs).skip(1).collect()
+}
+
+fn artist_links(runs: Option<&Value>) -> impl Iterator<Item = ArtistRef> {
+    runs.and_then(Value::as_array).into_iter().flatten().filter_map(|run| {
         let name = run["text"].as_str()?.trim();
         let endpoint = &run["navigationEndpoint"];
         if name.is_empty() || !is_artist_endpoint(endpoint) {
@@ -1246,15 +1260,15 @@ pub(in crate::source) fn parse_row(row: &Value) -> Option<Track> {
         .map(str::trim)
         .filter(|field| !field.is_empty())
         .collect();
+    let runs = flex_runs(row, 1);
+    let artist_ref = runs.and_then(artist_ref);
+    let additional_artists = additional_artists(runs);
 
     Some(Track {
         id,
         title,
-        uploader: fields
-            .first()
-            .copied()
-            .unwrap_or(UNKNOWN_ARTIST)
-            .to_string(),
+        uploader: crate::source::artist_byline(fields.first().copied().unwrap_or(UNKNOWN_ARTIST),
+            artist_ref.as_ref(), &additional_artists),
         // The fixed column is where a playlist listing puts the length. Falling
         // back to the last joined field covers the rows that carry no fixed
         // column at all; a field that is a view count simply fails to parse,
@@ -1264,7 +1278,8 @@ pub(in crate::source) fn parse_row(row: &Value) -> Option<Track> {
             .and_then(parse_duration)
             .or_else(|| fields.last().copied().and_then(parse_duration)),
         album: row_album(row),
-        artist_ref: flex_runs(row, 1).and_then(artist_ref),
+        artist_ref,
+        additional_artists,
         // These rows are not the user's to remove; only a Data API listing
         // knows an id that could be.
     })
@@ -1949,7 +1964,7 @@ mod tests {
             subtitle: "Song • Someone".to_string(),
             art: None,
             duration: None,
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
             target: Target::Play {
                 video_id: id.to_string(),
             },
@@ -2035,7 +2050,7 @@ mod tests {
             subtitle: "Album • Tame Impala".to_string(),
             art: None,
             duration: None,
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
             target: Target::Open {
                 endpoint: BrowseEndpoint::new("MPREb_abc"),
             },
@@ -2079,7 +2094,7 @@ mod tests {
             uploader: artist.to_string(),
             duration: None,
             album: None,
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
         }
     }
 

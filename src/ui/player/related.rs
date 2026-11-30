@@ -134,8 +134,11 @@ pub(super) fn render(
                 } else {
                     CardShape::Text
                 };
-                if let Some(link) = render_card_artist_link(frame, card, rect, index == now.cursor[Tab::Related.index()], tiles, card.artist_ref.as_ref()) {
-                    mouse.targets.push(MouseTarget::Area(link, MouseAction::OpenRelatedArtist(index)));
+                for (credit, link) in render_card_artist_link(frame, card, rect, index == now.cursor[Tab::Related.index()],
+                    tiles, card.artist_ref.as_ref(), &card.additional_artists) {
+                    let action = if credit == 0 { MouseAction::OpenRelatedArtist(index) }
+                        else { MouseAction::OpenArtistCredit(crate::app::ArtistCreditSource::Related(index), credit) };
+                    mouse.targets.push(MouseTarget::Area(link, action));
                 }
             }
         }

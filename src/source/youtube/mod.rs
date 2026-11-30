@@ -194,7 +194,7 @@ mod tests {
             uploader: "u".into(),
             duration: secs.map(Duration::from_secs),
             album: None,
-            artist_ref: None,
+            artist_ref: None, additional_artists: Vec::new(),
         };
         assert_eq!(t(Some(65)).duration_str(), "1:05");
         assert_eq!(t(Some(3725)).duration_str(), "1:02:05");

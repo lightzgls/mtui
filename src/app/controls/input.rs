@@ -13,6 +13,16 @@ use crate::app::playback::now_playing::{Panel, RelatedRow, Tab};
 use crate::app::playback::pointer_fraction;
 use crate::app::controls::preferences::{PRECISION_VOLUME_STEP, VOLUME_STEP};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtistCreditSource {
+    Playing,
+    Queue(usize),
+    Tracks(usize),
+    Library(usize),
+    Search(usize),
+    Related(usize),
+}
+
 /// A semantic action produced by hit-testing the last rendered terminal frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseAction {
@@ -57,6 +67,7 @@ pub enum MouseAction {
     OpenTrackArtist(usize),
     OpenLibraryArtist(usize),
     OpenRelatedArtist(usize),
+    OpenArtistCredit(ArtistCreditSource, usize),
     OpenPlayingAlbum,
     ShufflePlayback,
     RepeatPlayback,
@@ -434,6 +445,46 @@ impl App {
                     });
                 if let Some(artist) = artist {
                     self.handle_mouse_action(MouseAction::SelectPageRow(index))?;
+                    self.open_artist(artist);
+                }
+            }
+            MouseAction::OpenArtistCredit(source, credit) => {
+                let refs = match source {
+                    ArtistCreditSource::Playing => self.now.as_ref()
+                        .map(|now| (now.artist_ref.as_ref(), now.additional_artists.as_slice())),
+                    ArtistCreditSource::Queue(row) => self.now.as_ref().and_then(|now| now.queue.get(row))
+                        .map(|track| (track.artist_ref.as_ref(), track.additional_artists.as_slice())),
+                    ArtistCreditSource::Tracks(row) if self.view == View::Tracks => self.results.get(row)
+                        .map(|track| (track.artist_ref.as_ref(), track.additional_artists.as_slice())),
+                    ArtistCreditSource::Library(row) if self.view == View::Library => {
+                        self.library.collection().items.get(row).map(|item| {
+                            item.track.as_ref().filter(|track| track.artist_ref.is_some())
+                                .map_or((item.card.artist_ref.as_ref(), item.card.additional_artists.as_slice()),
+                                    |track| (track.artist_ref.as_ref(), track.additional_artists.as_slice()))
+                        })
+                    }
+                    ArtistCreditSource::Search(row) if self.view == View::Tracks && self.browsing.is_none() => {
+                        self.search_items.get(row).map(|item| (item.card.artist_ref.as_ref(), item.card.additional_artists.as_slice()))
+                    }
+                    ArtistCreditSource::Related(row) => self.now.as_ref().filter(|now| now.tab == Tab::Related)
+                        .and_then(|now| match now.related_rows().get(row) {
+                            Some(RelatedRow::Card(card)) => Some((card.artist_ref.as_ref(), card.additional_artists.as_slice())),
+                            _ => None,
+                        }),
+                    _ => None,
+                };
+                if let Some(artist) = refs.and_then(|(primary, additional)|
+                    primary.into_iter().chain(additional).nth(credit)).cloned()
+                {
+                    match source {
+                        ArtistCreditSource::Tracks(row) | ArtistCreditSource::Search(row) =>
+                            self.handle_mouse_action(MouseAction::SelectTrack(row))?,
+                        ArtistCreditSource::Library(row) =>
+                            self.handle_mouse_action(MouseAction::SelectLibraryItem(row))?,
+                        ArtistCreditSource::Related(row) =>
+                            self.handle_mouse_action(MouseAction::SelectPageRow(row))?,
+                        _ => {}
+                    }
                     self.open_artist(artist);
                 }
             }

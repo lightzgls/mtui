@@ -45,7 +45,7 @@ pub(in crate::app) fn fixture() -> (App, TestDriver, Receiver<Request>) {
 fn track(index: usize) -> Track {
     Track {
         id: format!("song-{index}"), title: format!("Song {index}"), uploader: "Artist".into(),
-        duration: Some(Duration::from_secs(240)), album: None, artist_ref: None,
+        duration: Some(Duration::from_secs(240)), album: None, artist_ref: None, additional_artists: Vec::new(),
     }
 }
 
@@ -340,7 +340,7 @@ fn the_queue_menu_honors_its_displayed_alt_arrow_move_shortcut() {
 
 fn song_card(index: usize) -> Card {
     Card { title: format!("Song {index}"), subtitle: "Song • Artist".into(), art: None,
-        duration: Some(Duration::from_secs(240)), artist_ref: None,
+        duration: Some(Duration::from_secs(240)), artist_ref: None, additional_artists: Vec::new(),
         target: Target::Play { video_id: format!("song-{index}") } }
 }
 
@@ -1128,7 +1128,7 @@ fn artist_songs_and_catalogue_are_clickable_and_page_without_starting_playback()
             top_songs: (0..20).map(|index| ArtistSong { track: track(index), plays: None }).collect(),
             songs_endpoint: None, songs_truncated: false,
             shelves: vec![Shelf { title: "Albums".into(), cards: (0..20).map(|index| Card {
-                title: format!("Album {index}"), subtitle: "Artist".into(), art: None, duration: None, artist_ref: None,
+                title: format!("Album {index}"), subtitle: "Artist".into(), art: None, duration: None, artist_ref: None, additional_artists: Vec::new(),
                 target: Target::Open { endpoint: BrowseEndpoint::new(format!("MPRE{index}")) },
             }).collect() }],
         }));
@@ -1466,7 +1466,7 @@ fn home_and_search_use_sixel_thumbnails_and_keep_the_terminal_cell_fallback() {
             let card = Card {
                 title: "Cover fixture".into(), subtitle: "Artist".into(),
                 art: Some("https://example.invalid/cover.jpg".into()),
-                duration: None, artist_ref: None,
+                duration: None, artist_ref: None, additional_artists: Vec::new(),
                 target: Target::Play { video_id: "song-0".into() },
             };
             let key = card.art_key().to_string();
@@ -1566,7 +1566,7 @@ fn home_order_refresh_and_grid_input_keep_the_selected_song() {
         title: title.into(),
         cards: (start..start + 9).map(|index| Card {
             title: format!("Song {index}"), subtitle: "Artist".into(), art: None,
-            duration: None, artist_ref: None,
+            duration: None, artist_ref: None, additional_artists: Vec::new(),
             target: Target::Play { video_id: format!("song-{index}") },
         }).collect(),
     };
@@ -1629,7 +1629,7 @@ fn home_sections_can_be_paged_with_only_mouse_clicks() {
             title: title.into(),
             cards: (0..20).map(|index| Card {
                 title: format!("Song {index}"), subtitle: "Artist".into(), art: None,
-                duration: None, artist_ref: None,
+                duration: None, artist_ref: None, additional_artists: Vec::new(),
                 target: Target::Play { video_id: format!("song-{index}") },
             }).collect(),
         };

@@ -185,7 +185,7 @@ impl App {
                     uploader: String::new(),
                     duration: None,
                     album: None,
-                    artist_ref: None,
+                    artist_ref: None, additional_artists: Vec::new(),
                 },
                 false,
             );
