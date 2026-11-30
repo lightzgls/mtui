@@ -6,6 +6,7 @@ use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 
 use crate::app::MouseAction;
+use crate::terminal::navigation::{Icon, current as symbols};
 
 use super::shell;
 use super::mouse::{MouseMap, MouseTarget};
@@ -48,7 +49,9 @@ impl Controls {
     }
 
     pub fn render(&self, frame: &mut Frame) {
-        for ((area, offset), label) in self.buttons.iter().zip([" < ", " > "]) {
+        let symbols = symbols();
+        let labels = [symbols.nerd_or(Icon::Back, "<"), symbols.nerd_or(Icon::Forward, ">")];
+        for ((area, offset), label) in self.buttons.iter().zip(labels) {
             let style = if offset.is_some() {
                 Style::default()
                     .fg(Color::White)
@@ -57,7 +60,7 @@ impl Controls {
             } else {
                 Style::default().fg(Color::DarkGray)
             };
-            frame.render_widget(Paragraph::new(Span::styled(label, style)), *area);
+            frame.render_widget(Paragraph::new(Span::styled(format!(" {label} "), style)), *area);
         }
     }
 

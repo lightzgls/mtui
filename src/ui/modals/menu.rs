@@ -1,6 +1,7 @@
 //! The Ctrl+K menu, account commands, contextual actions and keyboard reference.
 
 use ratatui::Frame;
+use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -160,13 +161,18 @@ fn menu_lines(
                 line: menu_heading_line(section, width),
             });
         }
+        let label = if width >= 20 {
+            item.icon().map_or_else(|| item.label.clone(), |icon| symbols().nerd_label(icon, &item.label))
+        } else {
+            item.label.clone()
+        };
         lines.push(MenuRenderLine {
             item: Some(index),
             line: menu_row_line(
                 &if item.opens_panel() {
-                    format!("{} ›", item.label)
+                    format!("{label} {}", symbols().nerd_or(Icon::Forward, "›"))
                 } else {
-                    item.label.clone()
+                    label
                 },
                 item.shortcut,
                 item.enabled,
@@ -239,7 +245,7 @@ fn menu_row_line(
         .saturating_sub(display_width(&label))
         .saturating_sub(shortcut_width);
     let prefix = if selected && !informational {
-        truncate("› ", prefix_width)
+        truncate(&format!("{} ", symbols().nerd_or(Icon::Forward, "›")), prefix_width)
     } else {
         " ".repeat(prefix_width)
     };

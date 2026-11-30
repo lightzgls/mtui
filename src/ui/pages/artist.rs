@@ -1,6 +1,7 @@
 //! Artist page state, navigation, and song selection.
 
 use ratatui::Frame;
+use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -464,6 +465,15 @@ pub(in crate::ui) fn render_artist_song_actions(frame: &mut Frame, view: &crate:
         let budget = if action == MouseAction::PlayArtistSongs && has_more {
             area.width.saturating_sub(display_width(more) as u16 + 1)
         } else { area.right().saturating_sub(x) };
+        let icon = if action == MouseAction::PlayArtistSongs { Icon::Playing }
+            else if loading { Icon::Loading } else { Icon::Plus };
+        let decorated;
+        let label = if symbols().nerd_enabled() {
+            decorated = symbols().nerd_label(icon, label.trim());
+            decorated.as_str()
+        } else {
+            label
+        };
         let label = mouse.hinted_label(label, if loading { None } else if action == MouseAction::PlayArtistSongs { Some("a") } else { Some("e") }, budget);
         let width = (label.width() as u16).min(area.right().saturating_sub(x));
         if width == 0 { break; }

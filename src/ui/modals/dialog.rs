@@ -1,6 +1,7 @@
 //! Shared, quiet modal chrome and modal-owned mouse regions.
 
 use ratatui::Frame;
+use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -71,8 +72,10 @@ pub(super) fn render(frame: &mut Frame, chrome: Chrome<'_>, mouse: &mut MouseMap
         ))),
         title,
     );
+    let icon = if chrome.close_label == "Back" { Icon::Back } else { Icon::Close };
+    let close_label = symbols().nerd_label(icon, chrome.close_label);
     frame.render_widget(
-        Paragraph::new(mouse.hinted_label(chrome.close_label, Some("Esc"), close.width)).style(Style::default().fg(Color::Gray)),
+        Paragraph::new(mouse.hinted_label(&close_label, Some("Esc"), close.width)).style(Style::default().fg(Color::Gray)),
         close,
     );
     if !close.is_empty() {

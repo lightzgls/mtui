@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use ratatui::Frame;
+use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -94,7 +95,7 @@ pub(in crate::ui) fn render_music_sign_in(frame: &mut Frame, elapsed: Duration, 
         Line::from(""),
         Line::from(Span::styled(action, Style::default().fg(Color::White))),
         Line::from(Span::styled(
-            format!("{waiting}{}", ellipsis(elapsed)),
+            format!("  {}{}", symbols().nerd_label(Icon::Loading, waiting.trim_start()), ellipsis(elapsed)),
             Style::default().fg(Color::Yellow),
         )),
         Line::from(""),
@@ -112,7 +113,7 @@ pub(in crate::ui) fn sign_in_panel(frame: &mut Frame, width: u16, height: u16, a
     let area = centred(frame.area(), width, height);
     let block = Block::bordered()
         .border_style(Style::default().fg(accent))
-        .title(" YouTube Music session ");
+        .title(format!(" {} ", symbols().nerd_label(Icon::SignIn, "YouTube Music session")));
     let inner = block.inner(area);
     // Blanks the cells first: a modal over a list has to hide it, and ratatui
     // draws widgets onto whatever is already in the buffer.

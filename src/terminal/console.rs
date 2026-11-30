@@ -1037,15 +1037,23 @@ mod imp {
         let mut actual = [0u16; 32];
         let name_ok = unsafe { GetTextFaceW(dc, actual.len() as i32, actual.as_mut_ptr()) } > 0;
         let name = |wide: &[u16]| String::from_utf16_lossy(&wide[..wide.iter().position(|unit| *unit == 0).unwrap_or(wide.len())]).to_lowercase();
-        let same_face = name_ok && name(&face) == name(&actual);
+        let requested = name(&face);
+        let same_face = name_ok && requested == name(&actual);
         let mut indices = [u16::MAX; crate::terminal::navigation::GLYPHS.len()];
         // GGI_MARK_NONEXISTING_GLYPHS marks absent characters as 0xffff.
         let count = unsafe { GetGlyphIndicesW(dc, crate::terminal::navigation::GLYPHS.as_ptr(),
             indices.len() as i32, indices.as_mut_ptr(), 1) };
         unsafe { SelectObject(dc, previous); DeleteObject(font); DeleteDC(dc); }
         if !same_face || count != indices.len() as u32 { return 0; }
-        indices.iter().enumerate().fold(0, |mask, (bit, glyph)| {
-            mask | if *glyph != u16::MAX && *glyph != 0 { 1 << bit } else { 0 }
+        let (standard, nerd) = indices.split_at(6);
+        let present = |glyph: &u16| *glyph != u16::MAX && *glyph != 0;
+        if (requested.ends_with(" nfm") || requested.ends_with(" nerd font mono"))
+            && nerd.iter().all(present)
+        {
+            return crate::terminal::navigation::NERD_FONT_MASK;
+        }
+        standard.iter().enumerate().fold(0, |mask, (bit, glyph)| {
+            mask | if present(glyph) { 1 << bit } else { 0 }
         })
     }
 

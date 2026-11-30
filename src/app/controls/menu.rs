@@ -98,6 +98,52 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
+    pub(crate) fn icon(&self) -> Option<crate::terminal::navigation::Icon> {
+        use crate::terminal::navigation::Icon;
+        use MenuAction::*;
+
+        Some(match self.action? {
+            GoHome => Icon::Home,
+            OpenLibrary => Icon::Library,
+            OpenListeningHistory => Icon::History,
+            PlayHistoryTrack | OpenPlayer | PlaySelectionNext | PlayHomeShelf | PlaySelected | PlayArtistSongs => Icon::Playing,
+            RefreshListeningHistory | RefreshLibrary | RefreshHome | ReloadArtist | RetryTrack => Icon::Refresh,
+            OpenLibrarySelection | OpenHomeSelection | OpenArtistSelection | OpenPageSelection => Icon::Forward,
+            OpenLikedMusic | LikePlaying => Icon::Heart,
+            SortLibrary => Icon::Sort,
+            MoreLibrary | NewPlaylist | MoreArtistSongs => Icon::Plus,
+            RenamePlaylist => Icon::Edit,
+            RemovePlaylistEntry | RemoveQueueSelection | ClearUpcomingQueue => Icon::Remove,
+            MovePlaylistEntryUp | MoveQueueSelectionUp => Icon::Up,
+            MovePlaylistEntryDown | MoveQueueSelectionDown => Icon::Down,
+            BeginSearch => Icon::Search,
+            OpenAccount => Icon::Account,
+            OpenSettings => Icon::Settings,
+            OpenHelp => Icon::Help,
+            CopyDiagnostics => Icon::Copy,
+            Quit => Icon::Quit,
+            ConnectMusic => Icon::SignIn,
+            LogOutMusic => Icon::SignOut,
+            StartHomeRadio => Icon::Radio,
+            QueueSelection => Icon::Queue,
+            ShuffleHomeShelf | ShuffleUpcomingQueue => Icon::Shuffle,
+            OpenArtist => Icon::Artist,
+            CycleRepeat => Icon::Repeat,
+            FollowLyrics => Icon::Lyrics,
+            TogglePause => Icon::Pause,
+            ToggleMute => Icon::Mute,
+            Next => Icon::Next,
+            Previous => Icon::Previous,
+            Stop => Icon::Stop,
+            ToggleCoverSize => Icon::Artwork,
+            SharePlaying => Icon::Share,
+            SavePlaying => Icon::Playlist,
+            ChooseOutput => Icon::Output,
+            #[cfg(windows)]
+            Background => Icon::Tray,
+        })
+    }
+
     pub fn opens_panel(&self) -> bool {
         matches!(self.action, Some(MenuAction::OpenAccount | MenuAction::OpenSettings | MenuAction::OpenHelp))
     }

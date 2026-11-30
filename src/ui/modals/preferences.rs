@@ -2,6 +2,7 @@
 //! targets; keyboard and mouse dispatch the same typed setting actions.
 
 use ratatui::Frame;
+use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -178,7 +179,8 @@ fn setting_line(row: &SettingRow, selected: bool, width: usize, accent: Color) -
     } else {
         style
     };
-    let prefix = if selected { "› " } else { "  " };
+    let marker = symbols().nerd_or(Icon::Forward, "›");
+    let prefix = if selected { format!("{marker} ") } else { "  ".into() };
     if width <= 12 {
         return Line::from(Span::styled(
             truncate(&format!("{prefix}{}", row.setting.label()), width),
@@ -199,7 +201,7 @@ fn setting_line(row: &SettingRow, selected: bool, width: usize, accent: Color) -
                 &row.value,
                 value_room.saturating_sub(if row.setting.is_toggle() { 0 } else { 2 })
             ),
-            if row.setting.is_toggle() { "" } else { " ›" }
+            if row.setting.is_toggle() { String::new() } else { format!(" {marker}") }
         )
     } else {
         truncate("Unavailable", value_room)
@@ -213,7 +215,7 @@ fn setting_line(row: &SettingRow, selected: bool, width: usize, accent: Color) -
     let gap = width.saturating_sub(2 + display_width(&label) + display_width(&scope) + display_width(&value));
     Line::from(vec![
         Span::styled(
-            truncate(prefix, width),
+            truncate(&prefix, width),
             base.fg(if selected { accent } else { Color::White }),
         ),
         Span::styled(label, base),
@@ -257,17 +259,21 @@ fn draw_picker(frame: &mut Frame, picker: &Picker, accent: Color, mouse: &mut Mo
         .enumerate()
     {
         let width = dialog.body.width as usize;
-        let current = if choice.current { "Current" } else { "" };
-        let prefix = if y + offset == picker.selected {
-            "› "
+        let current = if choice.current {
+            symbols().nerd_label(Icon::Check, "Current")
         } else {
-            "  "
+            String::new()
         };
-        let label_room = width.saturating_sub(2 + display_width(current) + 2);
+        let prefix = if y + offset == picker.selected {
+            format!("{} ", symbols().nerd_or(Icon::Forward, "›"))
+        } else {
+            "  ".into()
+        };
+        let label_room = width.saturating_sub(2 + display_width(&current) + 2);
         let label = truncate(&choice.label, label_room);
         let text = format!(
             "{prefix}{label}{}{}",
-            " ".repeat(width.saturating_sub(2 + display_width(&label) + display_width(current))),
+            " ".repeat(width.saturating_sub(2 + display_width(&label) + display_width(&current))),
             current
         );
         let style = if y + offset == picker.selected {
