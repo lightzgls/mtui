@@ -241,6 +241,10 @@ impl App {
                     }
                     if let Some(cover) = art.as_mut() { cover.shrink(self.cover_edge()); }
                     self.cover = art;
+                    #[cfg(windows)]
+                    if let Some(now) = self.for_track(&id) {
+                        now.media_artwork_deadline = None;
+                    }
                     self.invalidate_artwork(super::ImageSource::Playing);
                 }
             }

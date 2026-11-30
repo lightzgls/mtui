@@ -537,7 +537,14 @@ impl App {
         // previous picture now so a skipped track cannot keep its artwork.
         self.cover = None;
         self.cover_id = None;
-        let _ = self.source.send(Request::Watch { video_id: track.id });
+        let watch = self.source.send(Request::Watch { video_id: track.id });
+        #[cfg(windows)]
+        if watch.is_ok() && let Some(now) = self.now.as_mut() {
+            // Include the watch lookup and the artwork fetch, which has a 10-second budget.
+            now.media_artwork_deadline = Some(Instant::now() + Duration::from_secs(15));
+        }
+        #[cfg(not(windows))]
+        let _ = watch;
         // A tab the user is already on has to be fetched now; the switch that
         // would otherwise have done it is not going to happen again.
         self.request_tab();

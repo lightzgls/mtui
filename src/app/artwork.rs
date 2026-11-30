@@ -252,7 +252,13 @@ impl App {
     /// have reported the same dead worker.
     pub(super) fn request_cover(&mut self, id: String, artwork_url: Option<String>) {
         self.cover_id = Some(id.clone());
-        let _ = self.source.send(Request::Cover { id, artwork_url, edge: self.cover_edge() });
+        let request = self.source.send(Request::Cover { id, artwork_url, edge: self.cover_edge() });
+        #[cfg(windows)]
+        if request.is_err() && let Some(now) = self.now.as_mut() {
+            now.media_artwork_deadline = None;
+        }
+        #[cfg(not(windows))]
+        let _ = request;
     }
 }
 

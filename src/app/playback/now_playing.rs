@@ -222,6 +222,8 @@ pub struct NowPlaying {
     /// this says the difference between "there is no page" and "we have not
     /// heard yet".
     pub(in crate::app) watched: bool,
+    #[cfg(windows)]
+    pub(in crate::app) media_artwork_deadline: Option<Instant>,
 }
 
 impl NowPlaying {
@@ -265,6 +267,8 @@ impl NowPlaying {
             lyrics_id: None,
             related_id: None,
             watched: false,
+            #[cfg(windows)]
+            media_artwork_deadline: None,
         }
     }
 
