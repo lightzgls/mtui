@@ -156,7 +156,7 @@ pub(super) struct Header<'a> {
     pub symbols: Symbols,
 }
 
-fn header_areas(area: Rect, show_keys: bool) -> [Rect; 7] {
+fn header_areas(area: Rect, show_keys: bool, has_player: bool) -> [Rect; 7] {
     let area = inset(area);
     let row = Rect::new(
         area.x,
@@ -164,23 +164,29 @@ fn header_areas(area: Rect, show_keys: bool) -> [Rect; 7] {
         area.width,
         area.height.min(1),
     );
-    let brand = if row.width >= 104 { 10 } else { 0 };
+    let gap = if row.width >= 86 { 2 } else { 1 };
+    let brand = if row.width >= 104 { 9 } else { 0 };
     let roomy = show_keys && row.width >= 110;
-    let back = if roomy { 12 } else if row.width >= 24 { 7 } else { 0 };
+    let back = if roomy { 12 } else if row.width >= 36 { 8 } else if row.width >= 24 { 3 } else { 0 };
     let home = if roomy { 10 } else if row.width >= 48 { 8 } else { 0 };
-    let library = if roomy { 12 } else if row.width >= 64 { 10 } else { 0 };
-    let player = if roomy { 14 } else if row.width >= 86 { 12 } else { 0 };
-    let menu = if roomy { 11 } else if row.width >= 16 { 7 } else { 0 };
-    Layout::horizontal([
-        Constraint::Length(brand),
-        Constraint::Length(back),
-        Constraint::Length(home),
-        Constraint::Length(library),
-        Constraint::Length(player),
-        Constraint::Min(1),
-        Constraint::Length(menu),
-    ])
-    .areas(row)
+    let library = if roomy { 13 } else if row.width >= 64 { 11 } else { 0 };
+    let player = if roomy { 13 }
+        else if row.width >= 86 || (has_player && row.width >= 28) { 11 }
+        else { 0 };
+    let menu = if roomy { 11 } else if row.width >= 16 { 8 } else { 0 };
+    let mut x = row.x;
+    let navigation = [brand, back, home, library, player].map(|width| {
+        let rect = Rect::new(x, row.y, width, row.height);
+        if width > 0 {
+            x += width + gap;
+        }
+        rect
+    });
+    let menu = Rect::new(row.right() - menu, row.y, menu, row.height);
+    let search_right = menu.x.saturating_sub(if menu.is_empty() { 0 } else { gap });
+    let input = Rect::new(x, row.y, search_right.saturating_sub(x), row.height);
+    let [brand, back, home, library, player] = navigation;
+    [brand, back, home, library, player, input, menu]
 }
 
 pub(super) fn render_header(
@@ -189,9 +195,16 @@ pub(super) fn render_header(
     header: Header<'_>,
     mouse: &mut MouseMap,
 ) {
-    let [brand, back, home, library, player, input, menu] = header_areas(area, mouse.show_key_hints());
-    frame.render_widget(Paragraph::new(mouse.hinted_label("< Back", Some("Esc"), back.width)).style(Style::default().fg(
-        if header.can_go_back { Color::Gray } else { Color::DarkGray })), back);
+    let [brand, back, home, library, player, input, menu] = header_areas(area, mouse.show_key_hints(), header.has_player);
+    let compact = inset(area).width < 86;
+    let arrow = header.symbols.nerd_or(Icon::Back, "<");
+    let back_label = if back.width >= 8 { format!("{arrow} Back") } else { arrow.into() };
+    let back_style = Style::default().fg(if header.can_go_back { Color::Gray } else { Color::DarkGray }).bg(SURFACE);
+    frame.render_widget(
+        Paragraph::new(mouse.hinted_label(&back_label, (!compact).then_some("Esc"), back.width.saturating_sub(2)))
+            .style(back_style).alignment(Alignment::Center),
+        back,
+    );
     if !back.is_empty() && header.can_go_back {
         mouse.targets.push(MouseTarget::Area(back, MouseAction::GoBack));
     }
@@ -236,7 +249,7 @@ pub(super) fn render_header(
                 Color::Gray
             } else {
                 Color::DarkGray
-            })
+            }).bg(SURFACE)
         };
         let key = match action {
             MouseAction::GoHome => "H", MouseAction::OpenLibrary => "L",
@@ -244,7 +257,7 @@ pub(super) fn render_header(
         };
         frame.render_widget(
             Paragraph::new(super::button_style(mouse.hinted_label(&header.symbols.label(icon, label),
-                (header.mode == Mode::Browse || action == MouseAction::OpenAppMenu).then_some(key), rect.width), style)).style(style)
+                (!compact && (header.mode == Mode::Browse || action == MouseAction::OpenAppMenu)).then_some(key), rect.width.saturating_sub(2)), style)).style(style)
             .alignment(Alignment::Center),
             rect,
         );
@@ -253,23 +266,28 @@ pub(super) fn render_header(
         }
     }
 
-    let prefix = if !mouse.show_key_hints() {
-        if header.symbols.symbol(Icon::Search).is_empty() { " " } else { " ⌕ " }
-    } else if header.symbols.symbol(Icon::Search).is_empty() {
-        " / "
-    } else {
-        " ⌕ / "
+    let prefix = match (header.symbols.symbol(Icon::Search), !compact && mouse.show_key_hints()) {
+        ("", false) => " ".into(),
+        ("", true) => " / ".into(),
+        (icon, false) => format!(" {icon} "),
+        (icon, true) => format!(" {icon} / "),
     };
-    let room = (input.width as usize).saturating_sub(display_width(prefix) + 2);
+    let field = input;
+    let room = usize::from(field.width).saturating_sub(display_width(&prefix) + 1);
     let editing = header.mode == Mode::Editing;
     let (text, caret) = if header.query.is_empty() && !editing {
-        (truncate("Search songs, albums, artists", room), 0)
+        let prompt = if room >= display_width("Search songs, albums, artists") {
+            "Search songs, albums, artists"
+        } else {
+            "Search"
+        };
+        (truncate(prompt, room), 0)
     } else if editing {
         visible_query(header.query, header.query_cursor, room)
     } else {
         (truncate(header.query, room), 0)
     };
-    let cursor_offset = display_width(prefix) + caret;
+    let cursor_offset = display_width(&prefix) + caret;
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(prefix, Style::default().fg(header.accent)),
@@ -279,21 +297,16 @@ pub(super) fn render_header(
             ),
         ]))
         .style(Style::default().bg(SURFACE)),
-        Rect::new(
-            input.x + u16::from(input.width > 0),
-            input.y,
-            input.width.saturating_sub(1),
-            input.height,
-        ),
+        field,
     );
     if input.width > 0 && input.height > 0 {
         mouse
             .targets
             .push(MouseTarget::Area(input, MouseAction::EditSearch));
         if editing && header.accepts_input {
-            let offset = cursor_offset.min(input.width.saturating_sub(1) as usize) as u16;
+            let offset = cursor_offset.min(field.width.saturating_sub(1) as usize) as u16;
             frame.set_cursor_position((
-                input.x + (offset + 1).min(input.width.saturating_sub(1)),
+                field.x + offset,
                 input.y,
             ));
         }
@@ -344,7 +357,7 @@ mod tests {
     #[test]
     fn header_buttons_and_search_keep_distinct_hit_regions_at_every_width() {
         for (width, symbols) in [1, 19, 30, 50, 72, 100, 160].into_iter().flat_map(|width| {
-            [Symbols::NONE, Symbols::from_mask(0x15), Symbols::ALL].map(|symbols| (width, symbols))
+            [Symbols::NONE, Symbols::from_mask(0x15), Symbols::ALL, Symbols::NERD].map(|symbols| (width, symbols))
         }) {
             let mut terminal = Terminal::new(TestBackend::new(width, 2)).unwrap();
             let mut mouse = MouseMap::default();
@@ -368,7 +381,24 @@ mod tests {
                     );
                 })
                 .unwrap();
-            let [_, back, home, library, player, input, menu] = header_areas(Rect::new(0, 0, width, 2), true);
+            let [_, back, home, library, player, input, menu] = header_areas(Rect::new(0, 0, width, 2), true, true);
+            let visible: Vec<_> = [back, home, library, player, input, menu]
+                .into_iter().filter(|rect| !rect.is_empty()).collect();
+            for pair in visible.windows(2) {
+                let [left, right] = [pair[0], pair[1]];
+                assert!(left.right() < right.x, "missing gap at {width} columns");
+                for x in left.right()..right.x {
+                    assert_eq!(mouse.action_at(x, left.y), None);
+                    let cell = &terminal.backend().buffer()[(x, left.y)];
+                    assert_eq!(cell.symbol(), " ");
+                    assert_eq!(cell.bg, Color::Reset);
+                }
+            }
+            if !library.is_empty() {
+                let buffer = terminal.backend().buffer();
+                assert_eq!(buffer[(library.x, library.y)].bg, SURFACE);
+                assert_ne!(buffer[(home.x, home.y)].bg, SURFACE);
+            }
             for (rect, expected) in [
                 (back, MouseAction::GoBack),
                 (home, MouseAction::GoHome),
@@ -415,7 +445,9 @@ mod tests {
 
     #[test]
     fn padded_header_keeps_search_cursor_inside_its_visible_field() {
-        for width in [1, 19, 30, 50, 72, 100] {
+        for (width, symbols) in [1, 19, 30, 50, 72, 100].into_iter().flat_map(|width| {
+            [Symbols::ALL, Symbols::NERD].map(|symbols| (width, symbols))
+        }) {
             let mut terminal = Terminal::new(TestBackend::new(width, HEADER_HEIGHT)).unwrap();
             let mut mouse = MouseMap::default();
             terminal
@@ -432,13 +464,13 @@ mod tests {
                             accent: Color::Cyan,
                             has_player: true,
                             accepts_input: true,
-                            symbols: Symbols::ALL,
+                            symbols,
                         },
                         &mut mouse,
                     )
                 })
                 .unwrap();
-            let [_, _, _, _, _, input, _] = header_areas(Rect::new(0, 0, width, HEADER_HEIGHT), true);
+            let [_, _, _, _, _, input, _] = header_areas(Rect::new(0, 0, width, HEADER_HEIGHT), true, true);
             if input.width > 0 {
                 let cursor = terminal.get_cursor_position().unwrap();
                 assert!(cursor.x >= input.x && cursor.x < input.right());
