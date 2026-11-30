@@ -10,13 +10,22 @@ use crate::ui::mouse::{MouseMap, MouseTarget};
 use crate::ui::palette::ambient;
 use crate::ui::{Split, Splits, shell};
 
-/// Keep the column even in small terminals; only an absent track removes it.
+fn default_width(width: u16) -> u16 {
+    let limit = if width < 72 { width.div_ceil(3) } else { width.div_ceil(2) };
+    (width * 2 / 5).clamp(28, 48).min(limit)
+}
+
+pub(in crate::ui) fn needs_compact_layout(area: Rect) -> bool {
+    let content = Rect { width: area.width - default_width(area.width), ..area };
+    shell::inset(content).width < 64
+}
+
+/// Calculate how much room the sidebar would take if shown.
 pub(in crate::ui) fn areas(area: Rect, has_track: bool, splits: &Splits) -> (Rect, Option<Rect>) {
     if !has_track || area.is_empty() {
         return (area, None);
     }
-    let limit = if area.width < 72 { area.width.div_ceil(3) } else { area.width.div_ceil(2) };
-    let default = (area.width * 2 / 5).clamp(28, 48).min(limit);
+    let default = default_width(area.width);
     let width = if area.width >= 40 {
         splits.size(Split::SidebarWidth, area.width)
             .map_or(default, |width| width.clamp(14, area.width - 24))

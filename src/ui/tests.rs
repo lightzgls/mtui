@@ -47,7 +47,6 @@ use super::modals::overlays::render_sign_in;
 use super::palette::highlight;
 use super::palette::luma;
 use super::player::PlayerIdentity;
-use super::player::has_player_identity;
 use super::player::identity_byline;
 use super::player::player_layout;
 use super::player::progress_bar_width;
@@ -85,6 +84,7 @@ use super::status::mini_player_line;
 use super::status::register_footer_artist;
 use super::status::register_transport_targets;
 use super::status::register_volume_targets;
+use super::status::render_active_footer;
 use super::status::render_player_strip;
 use super::status::status_control_areas;
 use super::text::MARQUEE_HOLD;
@@ -1582,7 +1582,7 @@ fn transport_buttons_have_distinct_mouse_targets() {
 fn dragging_across_transport_and_navigation_does_not_activate_them() {
     let mut mouse = MouseMap::default();
     register_transport_targets(&mut mouse, Rect::new(0, 1, 30, 1));
-    register_volume_targets(&mut mouse, Rect::new(40, 1, STATUS_VOLUME_WIDTH, 1), 0.8);
+    register_volume_targets(&mut mouse, Rect::new(40, 1, STATUS_VOLUME_WIDTH, 1));
     mouse.targets.push(MouseTarget::Area(
         Rect::new(0, 0, 7, 1),
         MouseAction::GoHome,
@@ -1916,6 +1916,58 @@ fn the_volume_bar_fills_against_a_hundred_percent() {
 }
 
 #[test]
+fn the_volume_percentage_stays_in_the_same_columns_across_digit_changes() {
+    for width in [8, 14, 17, 30] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        let mut percent_column = None;
+        for (volume, expected) in [(0.09, "  9%"), (0.99, " 99%"), (1.0, "100%"), (0.99, " 99%"), (0.0, "  0%")] {
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(ratatui::widgets::Paragraph::new(volume_line(volume, width.into())), frame.area());
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = (0..width).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
+            let column = row.chars().position(|character| character == '%').unwrap();
+            assert_eq!(*percent_column.get_or_insert(column), column);
+            assert_eq!(row.chars().skip(column - 3).take(4).collect::<String>(), expected);
+        }
+    }
+    assert!(line_text(&volume_line(10.0, 17)).ends_with("  100%"));
+}
+
+#[test]
+fn the_volume_percentage_overwrites_stale_characters_on_both_sides() {
+    for width in [9, 15, 18, 30] {
+        let area = Rect::new(0, 0, width, 1);
+        let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        let mut render = |volume| {
+            terminal.draw(|frame| super::status::render_volume_control(frame, volume, area))
+                .unwrap().buffer.clone()
+        };
+        let previous = render(0.19);
+        let next = render(0.20);
+        let percent = (0..width).find(|&x| next[(x, 0)].symbol() == "%").unwrap();
+        let mut screen = previous.clone();
+        screen[(percent - 3, 0)].set_symbol("1");
+        screen[(percent + 1, 0)].set_symbol("%");
+
+        for (x, y, cell) in previous.diff_iter(&next) {
+            screen[(x, y)] = cell.clone();
+        }
+
+        let label: String = (percent - 3..=percent + 1).map(|x| screen[(x, 0)].symbol()).collect();
+        assert_eq!(label, " 20% ", "volume control width {width}");
+    }
+    let symbols = crate::terminal::navigation::current();
+    if symbols.nerd_enabled() {
+        let speaker = symbols.nerd_or(crate::terminal::navigation::Icon::Volume, "vol");
+        let line = volume_line(0.20, 17);
+        assert_eq!(line.spans[0].content, format!(" {speaker}  "));
+    }
+}
+
+#[test]
 fn clicking_the_volume_bar_maps_zero_to_one_hundred_percent() {
     let area = Rect::new(20, 4, 11, 1);
     let mouse = MouseMap {
@@ -1939,7 +1991,7 @@ fn clicking_the_volume_bar_maps_zero_to_one_hundred_percent() {
 fn volume_label_is_a_separate_mute_control() {
     let area = Rect::new(20, 4, STATUS_VOLUME_WIDTH, 1);
     let mut mouse = MouseMap::default();
-    register_volume_targets(&mut mouse, area, 0.8);
+    register_volume_targets(&mut mouse, area);
 
     assert_eq!(
         mouse.action_at(20, 4),
@@ -1979,7 +2031,7 @@ fn a_volume_with_no_room_for_a_bar_is_still_a_number() {
     // would be decoration; the percentage is what is actually read.
     let line = volume_line(0.75, 12);
     assert_eq!(line.spans.len(), 1);
-    assert_eq!(line.spans[0].content, "vol 75%");
+    assert_eq!(line.spans[0].content, "vol  75%");
 }
 
 /// Prints the whole player page, for eyeballing it against what YouTube
@@ -2055,6 +2107,12 @@ fn drawn_screen(
     art: &ArtCache,
     cover: &Cover,
 ) -> (ratatui::buffer::Buffer, MouseMap) {
+    let symbols = crate::terminal::navigation::current();
+    let symbols = if symbols.nerd_enabled() {
+        symbols
+    } else {
+        crate::terminal::navigation::Symbols::from_mask(0x15)
+    };
     let snap = Snapshot {
         state: PlayState::Playing,
         position: Duration::from_secs(60),
@@ -2083,7 +2141,7 @@ fn drawn_screen(
                     can_go_back: view != View::Home,
                     has_player: true,
                     accepts_input: true,
-                    symbols: crate::terminal::navigation::Symbols::from_mask(0x15),
+                    symbols,
                 },
                 &mut mouse,
             );
@@ -2140,30 +2198,18 @@ fn drawn_screen(
                 footer,
             );
             let footer = shell::footer_content(footer);
-            render_player_strip(
+            render_active_footer(
                 frame,
-                PlayerStrip {
-                    snap: &snap,
-                    track: Some(MiniTrack {
-                        title: &now.title,
-                        byline: &now.artist,
-                        duration: now.duration,
-                    }),
-                    status: "",
-                    hint: if view == View::Home {
-                        HINTS_AWAY
-                    } else {
-                        HINTS_PLAYING
-                    },
-                    accent,
-                    show_identity: view != View::Playing
-                        || !has_player_identity(&player_layout(main, now, Some(cover), None)),
-                    keys: Some(view),
-                },
+                now,
+                &snap,
+                "",
+                if view == View::Home { HINTS_AWAY } else { HINTS_PLAYING },
+                accent,
                 footer,
                 &mut mouse,
+                view != View::Playing
+                    || !super::player::has_player_identity(&player_layout(main, now, Some(cover), None)),
             );
-            modals::actions::bar(frame, now, footer, &mut mouse, Some(view));
             palette::apply(frame, Some(cover), None);
         })
         .unwrap();
@@ -2266,7 +2312,7 @@ fn footer_controls_keep_clear_side_and_bottom_margins() {
     now.tab = Tab::Lyrics;
     let cover = Cover::solid(32, 32);
     for view in [View::Home, View::Playing] {
-        for (width, height) in [(48, 18), (80, 24), (100, 36), (160, 42)] {
+        for (width, height) in [(48, 18), (80, 24), (100, 36), (120, 36), (160, 42)] {
             let (buf, mouse) =
                 drawn_screen(width, height, view, &now, &[], &ArtCache::default(), &cover);
             let outer = shell::regions(buf.area)[2];
@@ -2297,10 +2343,50 @@ fn footer_controls_keep_clear_side_and_bottom_margins() {
                     }
                 }
             }
-            assert_eq!(
-                mouse.action_at(content.right() - 1, content.bottom() - 1),
-                Some(MouseAction::OpenPlayerActions)
-            );
+            for action in [
+                MouseAction::LikePlaying, MouseAction::SharePlaying, MouseAction::SavePlaying,
+                MouseAction::ChooseOutput, MouseAction::ShufflePlayback, MouseAction::RepeatPlayback,
+            ] {
+                assert!((content.y..content.bottom()).any(|y|
+                    (content.x..content.right()).any(|x| mouse.action_at(x, y) == Some(action))),
+                    "missing {action:?} at {width}x{height}");
+            }
+            let mut previous_right = None;
+            for action in [MouseAction::ChooseOutput, MouseAction::LikePlaying, MouseAction::SharePlaying, MouseAction::SavePlaying] {
+                let start = (content.y..content.bottom()).find_map(|y| {
+                    (content.x..content.right())
+                        .find(|&x| mouse.action_at(x, y) == Some(action))
+                        .map(|x| (x, y))
+                }).unwrap();
+                assert_eq!(buf[start].symbol(), " ", "missing spacing before {action:?} at {width}x{height}");
+                let tools_row = if content.width >= 114 { 1 } else { 2 };
+                assert_eq!(start.1, content.y + tools_row, "{action:?} at {width}x{height}");
+                let right = (start.0..content.right())
+                    .find(|&x| mouse.action_at(x, start.1) != Some(action))
+                    .unwrap_or(content.right());
+                assert_eq!(buf[(right - 1, start.1)].symbol(), " ", "missing right padding for {action:?}");
+                assert_ne!(buf[start].bg, buf[(start.0 - 1, start.1)].bg, "missing edge before {action:?}");
+                assert_ne!(buf[(right - 1, start.1)].bg, buf[(right, start.1)].bg, "missing edge after {action:?}");
+                if let Some(gap) = previous_right {
+                    assert_eq!(gap + 1, start.0);
+                    assert_eq!(mouse.action_at(gap, start.1), None);
+                    assert_eq!(buf[(gap, start.1)].symbol(), " ");
+                }
+                previous_right = Some(right);
+            }
+            let tools_row = content.y + if content.width >= 114 { 1 } else { 2 };
+            let labels: String = (content.x..content.right()).map(|x| buf[(x, tools_row)].symbol()).collect();
+            for label in ["Output", "Like", "Share", "Save"] {
+                assert!(labels.contains(label), "missing {label}: {labels}");
+            }
+            assert!(labels.ends_with("    "), "missing right gutter: {labels}");
+            if width >= 80 {
+                let y = content.y + 1;
+                let mute = (content.x..content.right()).find(|&x| mouse.action_at(x, y) == Some(MouseAction::ToggleMute)).unwrap();
+                let bar = (mute..content.right()).find(|&x| mouse.action_at(x, y) == Some(MouseAction::SetVolume(0))).unwrap();
+                assert_eq!(buf[(mute, y)].bg, buf[(bar, y)].bg);
+                assert_ne!(buf[(mute - 1, y)].bg, buf[(mute - 2, y)].bg);
+            }
         }
     }
 }
@@ -2323,7 +2409,7 @@ fn home_and_player_center_the_pause_glyph_inside_its_mouse_button() {
             let button: String = (x..end).map(|col| buf[(col, y)].symbol()).collect();
             assert_eq!(
                 button.trim(),
-                if columns.len() > 4 { "II Space" } else { "II" }
+                crate::terminal::navigation::current().nerd_or(crate::terminal::navigation::Icon::Pause, "Ⅱ")
             );
             assert_eq!(
                 columns.len(),
@@ -2332,8 +2418,20 @@ fn home_and_player_center_the_pause_glyph_inside_its_mouse_button() {
             );
             assert_eq!(mouse.action_at(x - 1, y), Some(MouseAction::PreviousTrack));
             assert_eq!(mouse.action_at(end, y), Some(MouseAction::NextTrack));
+            let glyph_column = |action| {
+                (0..width).find(|&col| mouse.action_at(col, y) == Some(action)
+                    && buf[(col, y)].symbol() != " ").unwrap()
+            };
+            let center = glyph_column(MouseAction::TogglePlayback);
+            for (left, right) in [
+                (MouseAction::PreviousTrack, MouseAction::NextTrack),
+                (MouseAction::ShufflePlayback, MouseAction::RepeatPlayback),
+            ] {
+                assert_eq!(center - glyph_column(left), glyph_column(right) - center,
+                    "{left:?} and {right:?} at {width}x{height}");
+            }
             if view == View::Home && width >= 100 {
-                let row: String = (0..x - 4).map(|col| buf[(col, y)].symbol()).collect();
+                let row: String = (0..width).map(|col| buf[(col, y - 1)].symbol()).collect();
                 assert!(
                     row.contains(&now.title),
                     "Home lost its playing song: {row}"
@@ -2359,7 +2457,8 @@ fn complete_player_screens_retain_identity_tabs_and_controls_after_resizing() {
                 "Lyrics",
                 "Related",
                 "Comments",
-                "1:00 / 7:48",
+                "1:00",
+                "7:48",
             ] {
                 assert!(
                     text.contains(label),
@@ -2368,15 +2467,18 @@ fn complete_player_screens_retain_identity_tabs_and_controls_after_resizing() {
             }
             let footer_y = height - STATUS_HEIGHT;
             let footer = shell::footer_content(Rect::new(0, footer_y, width, STATUS_HEIGHT));
+            let timeline_y = footer.bottom() - 1;
+            let seek_start = footer.x + display_width("1:00 ") as u16;
             assert_eq!(
-                mouse.action_at(footer.x, footer_y),
+                mouse.action_at(seek_start, timeline_y),
                 Some(MouseAction::SeekTo(0))
             );
             assert_eq!(
-                mouse.action_at(0, footer_y),
+                mouse.action_at(0, timeline_y),
                 None,
                 "the outer margin must not seek"
             );
+            assert_eq!(mouse.action_at(footer.x, timeline_y), None, "elapsed time must not seek");
             let starts: Vec<_> = [
                 MouseAction::PreviousTrack,
                 MouseAction::TogglePlayback,
@@ -2394,7 +2496,7 @@ fn complete_player_screens_retain_identity_tabs_and_controls_after_resizing() {
                 "transport controls must remain distinct"
             );
             assert_eq!(
-                mouse.action_at(width - 1, footer_y),
+                mouse.action_at(footer.right() - 1, timeline_y),
                 None,
                 "the clock must not seek"
             );

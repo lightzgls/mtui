@@ -3,20 +3,22 @@
 use std::time::Duration;
 
 use ratatui::Frame;
+use ratatui::buffer::CellDiffOption;
+use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::app::{App, CoverSize, Mode, MouseAction, NowPlaying, View};
+use crate::app::{App, CoverSize, Mode, MouseAction, NowPlaying, RepeatMode, View};
 use crate::player::{PlayState, Snapshot};
 
-use super::{modals::actions, shell};
+use super::shell;
 use super::mouse::{MouseMap, MouseTarget, button_style};
 use super::palette::{ambient, highlight};
 use super::player::{
-    has_player_identity, player_layout, progress_bar_width, progress_line, volume_bar_width,
-    volume_line,
+    has_player_identity, player_layout, progress_bar_spans, progress_bar_width, progress_line, volume_bar_width,
+    volume_line, VOLUME_ICON_WIDTH, VOLUME_PERCENT_WIDTH,
 };
 use super::text::{clock, display_width, marquee, padded, truncate};
 
@@ -53,15 +55,24 @@ pub(super) const HINTS_AWAY: &str = ". song actions  ? help";
 
 pub(super) const HINTS_PLAYING: &str = "Tab panels  . song actions  ? help";
 
-pub(super) fn render_status(frame: &mut Frame, app: &App, area: Rect, mouse: &mut MouseMap) {
+pub(super) fn render_status(frame: &mut Frame, app: &App, area: Rect, mouse: &mut MouseMap, sidebar_visible: bool) {
     frame.render_widget(Block::default().style(Style::default().bg(shell::SURFACE)), area);
     let area = shell::footer_content(area);
-    let show_identity = if app.view != View::Playing { app.now.is_none() } else {
+    let snap = app.snapshot();
+    let obscured = app.overlay.is_open() || app.menu().is_some();
+    let status = if obscured { "" } else { &app.status };
+    let hint = if obscured { "" } else { hint_line(app) };
+    let accent = ambient(app);
+    let show_identity = if app.view != View::Playing { !sidebar_visible } else {
         app.cover_size == CoverSize::Full || app.now.as_ref().is_none_or(|now| {
             let main = shell::regions(frame.area())[1];
             !has_player_identity(&player_layout(main, now, app.cover.as_ref(), app.splits.size(super::Split::PlayerWidth, main.width)))
         })
     };
+    if area.height >= 4 && let Some(now) = &app.now {
+        render_active_footer(frame, now, &snap, status, hint, accent, area, mouse, show_identity);
+        return;
+    }
     let track = app.now.as_ref().map(|now| MiniTrack {
         title: &now.title,
         byline: &now.artist,
@@ -70,11 +81,11 @@ pub(super) fn render_status(frame: &mut Frame, app: &App, area: Rect, mouse: &mu
     render_player_strip(
         frame,
         PlayerStrip {
-            snap: &app.snapshot(),
+            snap: &snap,
             track,
-            status: if app.overlay.is_open() || app.menu().is_some() { "" } else { &app.status },
-            hint: if app.overlay.is_open() || app.menu().is_some() { "" } else { hint_line(app) },
-            accent: ambient(app),
+            status,
+            hint,
+            accent,
             show_identity,
             keys: (app.mode == Mode::Browse).then_some(app.view),
         },
@@ -82,9 +93,8 @@ pub(super) fn render_status(frame: &mut Frame, app: &App, area: Rect, mouse: &mu
         mouse,
     );
     if show_identity && let Some(now) = &app.now {
-        register_footer_artist(frame, now, &app.snapshot(), area, mouse);
+        register_footer_artist(frame, now, &snap, area, mouse);
     }
-    if let Some(now) = &app.now { actions::bar(frame, now, area, mouse, (app.mode == Mode::Browse).then_some(app.view)); }
 }
 
 pub(super) struct PlayerStrip<'a> {
@@ -95,6 +105,420 @@ pub(super) struct PlayerStrip<'a> {
     pub(super) accent: Color,
     pub(super) show_identity: bool,
     pub(super) keys: Option<View>,
+}
+
+pub(super) fn render_active_footer(
+    frame: &mut Frame,
+    now: &NowPlaying,
+    snap: &Snapshot,
+    status: &str,
+    hint: &str,
+    accent: Color,
+    area: Rect,
+    mouse: &mut MouseMap,
+    show_identity: bool,
+) {
+    let symbols = symbols();
+    let row = |offset| {
+        Rect::new(
+            area.x,
+            area.y + offset,
+            area.width,
+            u16::from(offset < area.height),
+        )
+    };
+    let top = row(0);
+    let wide = area.width >= 114;
+    let control_row = row(1);
+    // Odd-width buttons give one-cell glyphs a true center on the terminal grid.
+    let side_button = if wide { 5 } else { 3 };
+    let transport_width = control_row.width.min(4 * side_button + 7);
+    let transport_left = (control_row.width - transport_width) / 2;
+    let transport_left = if wide {
+        transport_left.min(control_row.width.saturating_sub(transport_width + 62))
+    } else {
+        transport_left
+    };
+    let transport = Rect::new(
+        control_row.x + transport_left,
+        control_row.y,
+        transport_width,
+        control_row.height,
+    );
+    let tools_row = if wide {
+        Rect::new(
+            transport.right() + 2,
+            control_row.y,
+            control_row.right() - transport.right() - 6,
+            control_row.height,
+        )
+    } else {
+        row(2)
+    };
+
+    let regular_tools = tools_row.width >= 39;
+    let action_widths = if regular_tools {
+        [10, 9, 9, 8]
+    } else {
+        [5, 7, 7, 6]
+    };
+    let gap = u16::from(tools_row.width >= 28);
+    let actions_width = action_widths.iter().sum::<u16>() + gap * 3;
+    let volume_room = if wide {
+        tools_row.width.saturating_sub(actions_width + gap)
+    } else {
+        control_row.right().saturating_sub(transport.right() + 2)
+    };
+    let volume_width = if volume_room >= 16 {
+        volume_room.min(19)
+    } else if volume_room >= 10 {
+        10
+    } else {
+        0
+    };
+    let dock_volume = if wide { volume_width } else { 0 };
+    let volume_gap = if dock_volume > 0 { gap } else { 0 };
+    let dock_width = tools_row.width.min(dock_volume + volume_gap + actions_width);
+    let dock_left = if wide { tools_row.width - dock_width } else { (tools_row.width - dock_width) / 2 };
+    let dock = Rect::new(
+        tools_row.x + dock_left,
+        tools_row.y,
+        dock_width,
+        tools_row.height,
+    );
+    let actions_left = dock.x + dock_volume + volume_gap;
+    let actions_row = Rect::new(actions_left, dock.y, dock.right() - actions_left, dock.height);
+    let [output, like, share, save] = Layout::horizontal(action_widths.map(Constraint::Length))
+        .spacing(gap)
+        .areas(actions_row);
+    let volume = if wide {
+        Rect::new(dock.x, dock.y, dock_volume, dock.height)
+    } else {
+        Rect::new(control_row.right() - volume_width, control_row.y, volume_width, control_row.height)
+    };
+    let muted_feedback = player_feedback(status, !volume.is_empty());
+    let failure = snap.error.as_deref();
+    let retry = failure
+        .filter(|_| snap.state == PlayState::Idle)
+        .map(|failure| format!("{failure} · r retry · n skip"));
+    let feedback = retry.as_deref().or(failure).unwrap_or(muted_feedback);
+    let shortcuts = if wide && mouse.show_key_hints() && !hint.is_empty() && hint != HINTS_EDITING {
+        "Space play/pause   ^L like   ^Y share   ^A save   ^O output   ^P commands"
+    } else {
+        hint
+    };
+    if !show_identity {
+        let style = Style::default().fg(if failure.is_some() { Color::Red } else { Color::Gray });
+        frame.render_widget(
+            Paragraph::new(truncate(feedback, usize::from(top.width))).style(style),
+            top,
+        );
+        if wide {
+            render_feedback(frame, "", shortcuts, row(2));
+        }
+    } else if wide {
+        let width = transport.x.saturating_sub(area.x + 2);
+        let title = Rect { width, ..top };
+        let byline = Rect {
+            width,
+            ..control_row
+        };
+        render_footer_identity(
+            frame,
+            now,
+            title,
+            byline,
+            feedback,
+            failure.is_some(),
+            mouse,
+        );
+        render_feedback(frame, "", shortcuts, row(2));
+    } else {
+        let title_width = if now.artist.is_empty() && feedback.is_empty() {
+            top.width
+        } else {
+            (display_width(&now.title) + 3).min(usize::from(top.width * 2 / 3)) as u16
+        };
+        let title = Rect {
+            width: title_width,
+            ..top
+        };
+        let byline = Rect::new(
+            title.right(),
+            title.y,
+            top.width - title_width,
+            title.height,
+        );
+        render_footer_identity(
+            frame,
+            now,
+            title,
+            byline,
+            feedback,
+            failure.is_some(),
+            mouse,
+        );
+    }
+
+    let [shuffle, previous, toggle, next, repeat] = Layout::horizontal([
+        Constraint::Length(side_button),
+        Constraint::Length(side_button),
+        Constraint::Length(7),
+        Constraint::Length(side_button),
+        Constraint::Length(side_button),
+    ])
+    .areas(transport);
+    let pause = match snap.state {
+        PlayState::Paused | PlayState::Idle => symbols.play(),
+        PlayState::Buffering => symbols.nerd_or(Icon::Loading, "~"),
+        PlayState::Playing => symbols.nerd_or(Icon::Pause, "Ⅱ"),
+    };
+    let repeat_icon = symbols.nerd_or(Icon::Repeat, "↻");
+    let repeat_label = if now.repeat == RepeatMode::One {
+        format!("{repeat_icon}1")
+    } else {
+        repeat_icon.into()
+    };
+    let quiet = Style::default().fg(Color::Gray);
+    let button = quiet.bg(Color::Rgb(38, 38, 38));
+    let active = Style::default().fg(accent);
+    for (rect, label, action, style) in [
+        (
+            shuffle,
+            symbols.nerd_or(Icon::Shuffle, "⇄"),
+            MouseAction::ShufflePlayback,
+            quiet,
+        ),
+        (
+            previous,
+            symbols.nerd_or(Icon::Previous, "‹"),
+            MouseAction::PreviousTrack,
+            button,
+        ),
+        (
+            toggle,
+            pause,
+            MouseAction::TogglePlayback,
+            highlight(accent).add_modifier(Modifier::BOLD),
+        ),
+        (
+            next,
+            symbols.nerd_or(Icon::Next, "›"),
+            MouseAction::NextTrack,
+            button,
+        ),
+        (
+            repeat,
+            &repeat_label,
+            MouseAction::RepeatPlayback,
+            if now.repeat == RepeatMode::Off {
+                quiet
+            } else {
+                active
+            },
+        ),
+    ] {
+        let enabled = action != MouseAction::TogglePlayback || snap.state != PlayState::Idle;
+        let style = if enabled {
+            style
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        render_footer_button(frame, rect, label, enabled.then_some(action), style, mouse);
+    }
+
+    if !volume.is_empty() {
+        frame.render_widget(Block::default().style(Style::default().bg(Color::Rgb(16, 16, 16))), volume);
+        let inset = Rect::new(volume.x + 1, volume.y, volume.width - 1, volume.height);
+        render_volume_control(frame, snap.volume, inset);
+        register_volume_targets(mouse, inset);
+    }
+    let like_label = match (now.like_pending, now.liked == Some(true)) {
+        (true, _) => symbols.nerd_label(Icon::Loading, "Wait"),
+        (false, true) => symbols.nerd_label(Icon::Heart, "Liked"),
+        (false, false) => symbols.nerd_label(Icon::HeartOutline, "Like"),
+    };
+    for (rect, label, action, style) in [
+        (
+            output,
+            if regular_tools {
+                symbols.nerd_label(Icon::Output, "Output")
+            } else {
+                "Out".into()
+            },
+            Some(MouseAction::ChooseOutput),
+            quiet,
+        ),
+        (
+            like,
+            like_label,
+            (!now.like_pending).then_some(MouseAction::LikePlaying),
+            if now.like_pending {
+                Style::default().fg(Color::DarkGray)
+            } else if now.liked == Some(true) {
+                active
+            } else {
+                quiet
+            },
+        ),
+        (
+            share,
+            if regular_tools {
+                symbols.nerd_label(Icon::Share, "Share")
+            } else {
+                "Share".into()
+            },
+            Some(MouseAction::SharePlaying),
+            quiet,
+        ),
+        (
+            save,
+            if regular_tools {
+                symbols.nerd_label(Icon::SaveTrack, "Save")
+            } else {
+                "Save".into()
+            },
+            Some(MouseAction::SavePlaying),
+            quiet,
+        ),
+    ] {
+        render_footer_button(frame, rect, &label, action, style.bg(Color::Rgb(44, 44, 44)), mouse);
+    }
+    render_footer_timeline(frame, snap, now.duration, accent, row(3), mouse);
+}
+
+fn render_footer_button(
+    frame: &mut Frame,
+    area: Rect,
+    label: &str,
+    action: Option<MouseAction>,
+    style: Style,
+    mouse: &mut MouseMap,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width);
+    let label_width = display_width(label);
+    if label_width > width {
+        return;
+    }
+    let lead = (width - label_width).div_ceil(2);
+    let label = padded(&format!("{}{label}", " ".repeat(lead)), width);
+    frame.render_widget(Paragraph::new(label).style(style), area);
+    if let Some(action) = action {
+        mouse.targets.push(MouseTarget::Area(area, action));
+    }
+}
+
+fn render_footer_identity(
+    frame: &mut Frame,
+    now: &NowPlaying,
+    title: Rect,
+    byline: Rect,
+    feedback: &str,
+    error: bool,
+    mouse: &mut MouseMap,
+) {
+    let shared_row = title.y == byline.y && !byline.is_empty();
+    let title_width = if shared_row {
+        title.width.saturating_sub(3)
+    } else {
+        title.width
+    };
+    frame.render_widget(
+        Paragraph::new(truncate(&now.title, usize::from(title_width))).style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        title,
+    );
+    if shared_row && title.width >= 3 {
+        frame.render_widget(
+            Paragraph::new(" · ").style(Style::default().fg(Color::DarkGray)),
+            Rect::new(title.right() - 3, title.y, 3, 1),
+        );
+    }
+    let width = usize::from(byline.width);
+    let artist_limit = if feedback.is_empty() {
+        width
+    } else {
+        width / 2
+    };
+    let artist = truncate(&now.artist, artist_limit);
+    let has_artist = !artist.is_empty();
+    let artist_width = display_width(&artist);
+    let credits = super::cards::artist_regions(&artist, now.artist_ref.as_ref(), &now.additional_artists);
+    let separator = if has_artist && !feedback.is_empty() {
+        " · "
+    } else {
+        ""
+    };
+    let feedback_width = width.saturating_sub(artist_width + display_width(separator));
+    let feedback_style = Style::default().fg(if error { Color::Red } else { Color::Gray });
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(artist, Style::default().fg(Color::Gray)),
+            Span::styled(separator, Style::default().fg(Color::DarkGray)),
+            Span::styled(truncate(feedback, feedback_width), feedback_style),
+        ])),
+        byline,
+    );
+    for (credit, start, width) in credits {
+        let artist_area = Rect::new(byline.x + start as u16, byline.y, width as u16, 1);
+        super::cards::underline_artist(frame, artist_area);
+        let action = if credit == 0 { MouseAction::OpenPlayingArtist }
+            else { MouseAction::OpenArtistCredit(crate::app::ArtistCreditSource::Playing, credit) };
+        mouse.targets.push(MouseTarget::Area(artist_area, action));
+    }
+}
+
+fn render_footer_timeline(
+    frame: &mut Frame,
+    snap: &Snapshot,
+    total: Option<Duration>,
+    accent: Color,
+    area: Rect,
+    mouse: &mut MouseMap,
+) {
+    let elapsed = clock(snap.position);
+    let total = total.filter(|duration| !duration.is_zero());
+    let duration = total.map(clock).unwrap_or_default();
+    let left = display_width(&elapsed);
+    let right = display_width(&duration);
+    let width = usize::from(area.width);
+    let style = Style::default().fg(Color::Gray);
+    let bar_width = width.saturating_sub(left + right + 2);
+    if let Some(total) = total.filter(|_| bar_width >= 4) {
+        let [played, rest] = progress_bar_spans(snap.position, total, bar_width, accent);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(elapsed, style),
+                Span::raw(" "),
+                played,
+                rest,
+                Span::raw(" "),
+                Span::styled(duration, style),
+            ])),
+            area,
+        );
+        if snap.state != PlayState::Idle && snap.error.is_none() {
+            mouse.targets.push(MouseTarget::Progress(Rect {
+                x: area.x + left as u16 + 1,
+                width: bar_width as u16,
+                ..area
+            }));
+        }
+    } else {
+        let [left, right] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(right as u16)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(truncate(&elapsed, usize::from(left.width))).style(style),
+            left,
+        );
+        frame.render_widget(Paragraph::new(duration).style(style), right);
+    }
 }
 
 pub(super) fn register_footer_artist(frame: &mut Frame, now: &NowPlaying, snap: &Snapshot, area: Rect, mouse: &mut MouseMap) {
@@ -196,11 +620,15 @@ pub(super) fn render_player_strip(
         if show_identity {
             frame.render_widget(Paragraph::new(line), identity);
         }
-        let symbol = match snap.state { PlayState::Paused => crate::terminal::navigation::current().play(), PlayState::Buffering => "~", _ => "II" };
+        let symbol = match snap.state {
+            PlayState::Paused => symbols().play(),
+            PlayState::Buffering => symbols().nerd_or(Icon::Loading, "~"),
+            _ => symbols().nerd_or(Icon::Pause, "II"),
+        };
         render_centered_transport(frame, symbol, highlight(accent).add_modifier(Modifier::BOLD), transport, keys, mouse);
         if volume.width > 0 {
             render_volume_control(frame, snap.volume, volume);
-            register_volume_targets(mouse, volume, snap.volume);
+            register_volume_targets(mouse, volume);
         }
         render_feedback(frame, player_feedback(status, volume.width > 0), hint, hint_area);
         return;
@@ -232,7 +660,7 @@ pub(super) fn render_player_strip(
     }
     if volume.width > 0 {
         render_volume_control(frame, snap.volume, volume);
-        register_volume_targets(mouse, volume, snap.volume);
+        register_volume_targets(mouse, volume);
     }
     let hints = if hint_area.height > 0 {
         hint_area
@@ -296,9 +724,9 @@ pub(super) fn render_centered_transport(frame: &mut Frame, symbol: &str, toggle_
         return;
     }
     for (index, label, key, action, style) in [
-        (0, "‹‹", (keys == Some(View::Playing)).then_some("p"), MouseAction::PreviousTrack, Style::default().fg(Color::Gray)),
+        (0, symbols().nerd_or(Icon::Previous, "‹‹"), (keys == Some(View::Playing)).then_some("p"), MouseAction::PreviousTrack, Style::default().fg(Color::Gray)),
         (1, symbol, keys.map(|_| "Space"), MouseAction::TogglePlayback, toggle_style),
-        (2, "››", (keys == Some(View::Playing)).then_some("n"), MouseAction::NextTrack, Style::default().fg(Color::Gray)),
+        (2, symbols().nerd_or(Icon::Next, "››"), (keys == Some(View::Playing)).then_some("n"), MouseAction::NextTrack, Style::default().fg(Color::Gray)),
     ] {
         let rect = Rect::new(area.x + index * 11, area.y, 11, area.height);
         let mut line = mouse.hinted_label(label, key, rect.width);
@@ -315,9 +743,9 @@ pub(super) fn transport_line(symbol: &str, toggle_style: Style, width: usize) ->
         return Line::from(Span::styled(centered_label(symbol, width.min(3)), toggle_style));
     }
     Line::from(vec![
-        Span::styled(centered_label("‹‹", 4), Style::default().fg(Color::Gray)),
+        Span::styled(centered_label(symbols().nerd_or(Icon::Previous, "‹‹"), 4), Style::default().fg(Color::Gray)),
         Span::styled(centered_label(symbol, 4), toggle_style),
-        Span::styled(centered_label("››", 4), Style::default().fg(Color::Gray)),
+        Span::styled(centered_label(symbols().nerd_or(Icon::Next, "››"), 4), Style::default().fg(Color::Gray)),
     ])
 }
 
@@ -364,23 +792,23 @@ pub(super) fn register_transport_targets(mouse: &mut MouseMap, area: Rect) {
     }
 }
 
-pub(super) fn register_volume_targets(mouse: &mut MouseMap, area: Rect, volume: f32) {
+pub(super) fn register_volume_targets(mouse: &mut MouseMap, area: Rect) {
     mouse.targets.push(MouseTarget::VolumeControl(area));
     let inner = volume_control_inner(area);
-    if inner != area {
+    if inner.x > area.x {
         mouse.targets.push(MouseTarget::Area(Rect::new(area.x, area.y, 3, area.height.min(1)), MouseAction::AdjustVolume(false)));
         mouse.targets.push(MouseTarget::Area(Rect::new(area.right() - 3, area.y, 3, area.height.min(1)), MouseAction::AdjustVolume(true)));
     }
     let area = inner;
-    const LABEL_WIDTH: u16 = 4;
+    let icon_width = VOLUME_ICON_WIDTH as u16;
     mouse.targets.push(MouseTarget::Area(
-        Rect::new(area.x, area.y, LABEL_WIDTH.min(area.width), 1),
+        Rect::new(area.x, area.y, icon_width.min(area.width), 1),
         MouseAction::ToggleMute,
     ));
-    let bar_width = volume_bar_width(volume, area.width as usize);
-    if bar_width >= 4 && area.width > LABEL_WIDTH {
+    let bar_width = volume_bar_width(area.width as usize);
+    if bar_width >= 4 {
         mouse.targets.push(MouseTarget::Volume(Rect::new(
-            area.x + LABEL_WIDTH,
+            area.x + icon_width,
             area.y,
             bar_width as u16,
             1,
@@ -389,15 +817,31 @@ pub(super) fn register_volume_targets(mouse: &mut MouseMap, area: Rect, volume: 
 }
 
 pub(super) fn volume_control_inner(area: Rect) -> Rect {
-    if area.width >= 18 { Rect::new(area.x + 4, area.y, area.width - 8, area.height) } else { area }
+    if area.width >= 19 {
+        Rect::new(area.x + 4, area.y, area.width - 8, area.height)
+    } else {
+        Rect { width: area.width.saturating_sub(1), ..area }
+    }
 }
 
 pub(super) fn render_volume_control(frame: &mut Frame, volume: f32, area: Rect) {
     let inner = volume_control_inner(area);
-    frame.render_widget(Paragraph::new(volume_line(volume, usize::from(inner.width))), inner);
-    if inner != area {
-        for (x, label) in [(area.x, " - "), (area.right() - 3, " + ")] {
-            frame.render_widget(Paragraph::new(label).style(Style::default().fg(Color::White).bg(shell::SURFACE)), Rect::new(x, area.y, 3, area.height.min(1)));
+    let line = volume_line(volume, usize::from(inner.width));
+    let label_end = inner.x.saturating_add(line.width() as u16);
+    let label = Rect::new(label_end - VOLUME_PERCENT_WIDTH as u16, inner.y, VOLUME_PERCENT_WIDTH as u16 + 1, 1)
+        .intersection(area)
+        .intersection(frame.area());
+    frame.render_widget(Paragraph::new(line), inner);
+    // Resend the blanks on both sides of the digits to clear stale console cells.
+    if !label.is_empty() {
+        let buffer = frame.buffer_mut();
+        for x in label.x..label.right() {
+            buffer[(x, label.y)].set_diff_option(CellDiffOption::AlwaysUpdate);
+        }
+    }
+    if inner.x > area.x {
+        for (x, label) in [(area.x, symbols().nerd_or(Icon::Minus, "-")), (area.right() - 3, symbols().nerd_or(Icon::Plus, "+"))] {
+            frame.render_widget(Paragraph::new(centered_label(label, 3)).style(Style::default().fg(Color::White).bg(shell::SURFACE)), Rect::new(x, area.y, 3, area.height.min(1)));
         }
     }
 }
@@ -461,9 +905,9 @@ pub(super) fn mini_player_line(
 
     let (symbol, colour) = match snap.state {
         PlayState::Idle => ("-", Color::DarkGray),
-        PlayState::Buffering => ("~", Color::Yellow),
-        PlayState::Playing => ("II", Color::Green),
-        PlayState::Paused => (crate::terminal::navigation::current().play(), Color::Yellow),
+        PlayState::Buffering => (symbols().nerd_or(Icon::Loading, "~"), Color::Yellow),
+        PlayState::Playing => (symbols().nerd_or(Icon::Pause, "II"), Color::Green),
+        PlayState::Paused => (symbols().play(), Color::Yellow),
     };
 
     if snap.state == PlayState::Idle {

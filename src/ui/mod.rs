@@ -98,6 +98,12 @@ pub fn render(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap) {
 
     let (content_area, sidebar_area) = sidebar::areas(main_area,
         app.now.is_some() && app.view != View::Playing, &app.splits);
+    let narrow_sidebar = sidebar_area.is_some() && sidebar::needs_compact_layout(main_area);
+    let (content_area, sidebar_area) = if narrow_sidebar {
+        (main_area, None)
+    } else {
+        (content_area, sidebar_area)
+    };
     // The player page lays itself out around the cover rather than beside it,
     // so it reserves its own rect instead of going through `split_cover`.
     let cover_area = if app.view == View::Playing {
@@ -123,7 +129,7 @@ pub fn render(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap) {
         cover_area
     };
     let sidebar_cover = sidebar_area.and_then(|area| sidebar::render(frame, app, area, main_area, mouse));
-    render_status(frame, app, status_area, mouse);
+    render_status(frame, app, status_area, mouse, sidebar_area.is_some());
 
     // Planned last so it can reach into the finished buffer and mark the cells
     // the image covers.

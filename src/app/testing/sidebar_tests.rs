@@ -58,6 +58,10 @@ fn queue_spacing_survives_scrolling_and_resizing_in_the_player_and_sidebar() {
             for selected in [0, 15, 29] {
                 app.now.as_mut().unwrap().cursor[Tab::UpNext.index()] = selected;
                 let (terminal, mouse) = draw(&mut app, width, height, "queue-spacing");
+                if view == View::Tracks && width == 80 {
+                    locate(&mouse, width, height, MouseAction::OpenPlayer);
+                    continue;
+                }
                 let (x, _) = locate(&mouse, width, height, MouseAction::OpenPageRow(selected));
                 let rows: Vec<_> = (0..height).filter(|&y| mouse.queue_row_at(x, y).is_some()).collect();
                 if height >= 36 {
@@ -133,6 +137,23 @@ fn sidebar_survives_navigation_pause_and_missing_artwork_and_disappears_after_st
             app.view = view;
             for (width, height) in [(120, 36), (80, 24), (48, 18)] {
                 let (terminal, mouse) = draw(&mut app, width, height, "sidebar");
+                if width < 120 {
+                    assert!(!(0..height).any(|y| (0..width).any(|x| mouse.player_panel_at(x, y).is_some())));
+                    let point = locate(&mouse, width, height, MouseAction::OpenPlayer);
+                    let mut pointer = Pointer::default();
+                    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+                        pointer.handle(&mut app, &mouse, event(kind, point)).unwrap();
+                    }
+                    assert_eq!(app.view, View::Playing);
+                    assert_eq!(app.now.as_ref().unwrap().tab, Tab::UpNext);
+                    let (_, player_mouse) = draw(&mut app, width, height, "sidebar-open-queue");
+                    locate(&player_mouse, width, height, MouseAction::OpenTab(Tab::UpNext));
+                    assert!((0..height).any(|y| (0..width).any(|x|
+                        player_mouse.player_panel_at(x, y) == Some(Tab::Lyrics))));
+                    app.return_from_player();
+                    assert_eq!(app.view, view);
+                    continue;
+                }
                 locate(&mouse, width, height, MouseAction::OpenTab(Tab::UpNext));
                 locate(&mouse, width, height, MouseAction::OpenTab(Tab::Lyrics));
                 let (x, y) = locate(&mouse, width, height, MouseAction::SelectPageRow(0));
@@ -192,6 +213,31 @@ fn sidebar_queue_double_click_plays_without_leaving_the_browsing_page() {
     assert_eq!(app.selected, 1);
     assert_eq!(driver.commands.try_iter().filter(|cmd| matches!(cmd, crate::player::Command::Load { .. })).count(), 1);
     assert_eq!(requests.try_iter().filter(|req| matches!(req, Request::Resolve { .. })).count(), 1);
+}
+
+#[test]
+fn queue_collaborators_open_their_own_artist_pages() {
+    let (mut app, _, requests) = setup();
+    app.view = View::Playing;
+    let track = &mut app.now.as_mut().unwrap().queue[0];
+    track.uploader = "First & Second".into();
+    track.artist_ref = Some(crate::source::ArtistRef {
+        name: "First".into(), endpoint: BrowseEndpoint::new("UCfirst"),
+    });
+    track.additional_artists.push(crate::source::ArtistRef {
+        name: "Second".into(), endpoint: BrowseEndpoint::new("UCsecond"),
+    });
+    let (terminal, mouse) = draw(&mut app, 160, 42, "artist-credits");
+    let first = locate(&mouse, 160, 42, MouseAction::OpenQueueArtist(0));
+    let action = MouseAction::OpenArtistCredit(ArtistCreditSource::Queue(0), 1);
+    let second = locate(&mouse, 160, 42, action);
+    assert_eq!((second.0 - first.0, second.1), (8, first.1));
+    assert_eq!(terminal.backend().buffer()[second].symbol(), "S");
+    assert_eq!(mouse.action_at(first.0 + 6, first.1), Some(MouseAction::SelectPageRow(0)));
+    app.handle_mouse_action(action).unwrap();
+    assert_eq!(app.view, View::Artist);
+    assert!(requests.try_iter().any(|request|
+        matches!(request, Request::OpenArtist { artist, .. } if artist.endpoint.browse_id == "UCsecond")));
 }
 
 #[test]
@@ -268,6 +314,112 @@ fn preview_persistent_player() {
         app.view = view;
         for (width, height) in [(120, 36), (80, 24), (48, 18)] {
             draw(&mut app, width, height, &format!("persistent-{view:?}"));
+        }
+    }
+}
+
+/// Export the browsing session above and below the sidebar breakpoint.
+#[test]
+#[ignore = "exports the sidebar layout prototype"]
+fn preview_sidebar_layout() {
+    use crate::source::catalog::{home::{Card, Shelf, Target}, library::browse::{Category, Item}, search};
+    use crate::source::cover::Cover;
+
+    let (mut app, driver, _) = setup();
+    let songs = [
+        ("Forest Mixtape", "Christina Kuong"),
+        ("Sparks", "Coldplay"),
+        ("Slow Dancing in the Dark", "Joji"),
+        ("Says", "Nils Frahm"),
+        ("Moon River", "Frank Ocean"),
+        ("Soft Spot", "keshi"),
+        ("Show Me How", "Men I Trust"),
+        ("Night Owl", "Galimatias"),
+        ("Warm Foothills", "alt-J"),
+        ("Friday Morning", "Khruangbin"),
+        ("Kyoto Rain", "Seycara Orchestral"),
+        ("Tadow", "Masego"),
+    ];
+    let tracks: Vec<_> = songs.into_iter().enumerate().map(|(i, (title, artist))| Track {
+        id: format!("preview-{i}"),
+        title: title.into(),
+        uploader: artist.into(),
+        duration: Some(Duration::from_secs(140 + i as u64 * 12)),
+        album: None,
+        artist_ref: None, additional_artists: Vec::new(),
+    }).collect();
+    let cards: Vec<_> = tracks.iter().map(|track| Card {
+        title: track.title.clone(),
+        subtitle: format!("Song • {}", track.uploader),
+        art: None,
+        duration: track.duration,
+        artist_ref: None, additional_artists: Vec::new(),
+        target: Target::Play { video_id: track.id.clone() },
+    }).collect();
+    app.home = vec![
+        Shelf { title: "Listen again".into(), cards: cards[..6].to_vec() },
+        Shelf { title: "Quick picks".into(), cards: cards[6..].to_vec() },
+    ];
+    app.library.connected = true;
+    app.library.category = Category::Songs;
+    app.library.collection_mut().items = cards.iter().zip(&tracks).map(|(card, track)| Item {
+        card: card.clone(), track: Some(track.clone()), available: true,
+    }).collect();
+    app.search_items = cards.iter().zip(&tracks).map(|(card, track)| search::Item {
+        card: card.clone(), track: Some(track.clone()), kind: search::Filter::Songs,
+    }).collect();
+    app.query = "evening mix".into();
+    app.results = tracks.clone();
+    let mut now = NowPlaying::new(&tracks[0]);
+    now.queue = tracks;
+    now.playing = Some(0);
+    now.queue_title = "Forest Mixtape Mix".into();
+    app.now = Some(now);
+    app.status = "Share link copied".into();
+    *driver.snapshot.lock().unwrap() = Snapshot {
+        state: PlayState::Playing,
+        position: Duration::from_secs(42),
+        volume: 0.45,
+        ..Default::default()
+    };
+    let colors = [[117, 76, 56], [56, 73, 102], [104, 60, 78], [60, 95, 87]];
+    let art = |index: usize| -> Cover {
+        let color = colors[index % colors.len()];
+        Cover::from_rgb(32, 32, (0..32).flat_map(|y| {
+            (0..32).flat_map(move |x| {
+                let wave = (x * 7 + y * 11 + x * y * 3) % 42;
+                let glow = if (x - 17) * (x - 17) + (y - 13) * (y - 13) < 100 { 60 } else { 0 };
+                [color[0] + wave as u8 + glow, color[1] + wave as u8, color[2] + glow]
+            })
+        }).collect())
+    };
+    app.cover = Some(art(0));
+    let keys: Vec<_> = cards.iter().map(|card| card.art_key().to_owned()).collect();
+    app.art.want_visible(keys.iter().map(String::as_str));
+    for (index, key) in keys.iter().enumerate() {
+        app.art.store(key.clone(), Some(art(index)));
+    }
+
+    for (page, view) in [("home", View::Home), ("search", View::Tracks), ("library", View::Library)] {
+        app.view = view;
+        app.query = if view == View::Tracks { "evening mix".into() } else { String::new() };
+        for (width, height) in [(80, 26), (100, 36), (132, 34)] {
+            {
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                let mut mouse = MouseMap::default();
+                terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
+                let buffer = terminal.backend().buffer();
+                let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+                assert_eq!(text.contains("NOW PLAYING"), width == 132);
+                let footer: String = (0..width)
+                    .map(|x| buffer[(x, height - 5)].symbol())
+                    .collect();
+                assert_eq!(footer.contains("Forest Mixtape"), width < 132);
+                if width == 132 {
+                    assert!(footer.contains("Share link copied"));
+                }
+                crate::ui::preview_buffer(&format!("{page}-{width}"), buffer);
+            }
         }
     }
 }

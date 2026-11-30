@@ -484,7 +484,7 @@ fn inline_artist_links_require_visible_metadata_and_a_real_route() {
 }
 
 #[test]
-fn loaded_pages_and_playback_keep_identity_in_one_place_and_preserve_failure_feedback() {
+fn loaded_pages_and_playback_keep_footer_identity_and_preserve_failure_feedback() {
     let (mut app, driver, requests) = fixture();
     app.play_track(track(0), false);
     resolve(&mut app, 0);
@@ -499,8 +499,11 @@ fn loaded_pages_and_playback_keep_identity_in_one_place_and_preserve_failure_fee
             let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
             let mut mouse = crate::ui::MouseMap::default();
             terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
-            let text: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
-            assert_eq!(text.matches("Song 0").count(), 1, "{view:?} at {width}x{height}");
+            let buffer = terminal.backend().buffer();
+            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            let footer_title: String = (0..width).map(|x| buffer[(x, height - 5)].symbol()).collect();
+            assert_eq!(footer_title.contains("Song 0"), view == View::Home && width == 48,
+                "{view:?} at {width}x{height}");
             if view == View::Playing { assert!(!text.contains("NOW PLAYING")); }
             assert!(!text.contains("playing Song 0"));
         }
@@ -558,8 +561,10 @@ fn key_hints_change_labels_without_hiding_controls_or_disabling_shortcuts() {
             assert!(!text.contains(" Up "));
             assert!(!text.contains(" Down "));
             assert!(!text.contains(" Remove "));
-            assert!((0..height).any(|y| (0..width).any(|x| mouse.action_at(x, y) == Some(MouseAction::OpenPlayerActions))),
-                "missing player actions at {width}x{height}");
+            for action in [MouseAction::LikePlaying, MouseAction::SharePlaying, MouseAction::SavePlaying, MouseAction::ChooseOutput] {
+                assert!((0..height).any(|y| (0..width).any(|x| mouse.action_at(x, y) == Some(action))),
+                    "missing {action:?} at {width}x{height}");
+            }
         }
         ux_preview(&mut app, if show { "key-hints-on" } else { "key-hints-off" });
         app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT)).unwrap();

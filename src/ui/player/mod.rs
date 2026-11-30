@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use ratatui::Frame;
+use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -21,7 +22,7 @@ use super::pages::home::{Hero, render_hero};
 use super::mouse::{MouseMap, MouseTarget, button_style};
 use super::palette::ambient;
 use super::status::VOLUME_BAR_WIDTH;
-use super::text::{clock, display_width, marquee, truncate, wrap};
+use super::text::{clock, display_width, marquee, padded, truncate, wrap};
 
 use comments::render_comments;
 use lyrics::render_lyrics;
@@ -269,20 +270,28 @@ pub(super) fn progress_line<'a>(
     // Saturating rather than clamped after the fact: a position past the end is
     // an ordinary thing to see for a moment, since the container's length and
     // what the decoder yields never agree to the sample.
-    let filled = ((position.as_secs_f64() / total.as_secs_f64()).min(1.0) * bar_width as f64)
-        .round() as usize;
+    Line::from_iter(progress_bar_spans(position, total, bar_width, ambient)
+        .into_iter().chain([Span::styled(clock, Style::default().fg(Color::Gray))]))
+}
 
-    Line::from(vec![
+pub(super) fn progress_bar_spans(
+    position: Duration,
+    total: Duration,
+    width: usize,
+    ambient: Color,
+) -> [Span<'static>; 2] {
+    let filled =
+        ((position.as_secs_f64() / total.as_secs_f64()).min(1.0) * width as f64).round() as usize;
+    [
         Span::styled(
             "━".repeat(filled),
             Style::default().fg(ambient).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            "─".repeat(bar_width - filled),
+            "─".repeat(width - filled),
             Style::default().fg(Color::DarkGray),
         ),
-        Span::styled(clock, Style::default().fg(Color::Gray)),
-    ])
+    ]
 }
 
 /// Width of the clickable part of [`progress_line`]. Keeping this calculation
@@ -299,36 +308,47 @@ pub(super) fn progress_bar_width(snap: &Snapshot, total: Option<Duration>, width
 /// The volume, as a bar and the number beside it: `vol ━━━━━━━━────  80%`.
 ///
 /// The bar fills across the supported 0% to 100% volume range.
-pub(super) fn volume_line<'a>(volume: f32, width: usize) -> Line<'a> {
-    let lead = if volume == 0.0 { "mut " } else { "vol " };
-    let label = format!("  {:.0}%", volume * 100.0);
+pub(super) const VOLUME_ICON_WIDTH: usize = 4;
+pub(super) const VOLUME_PERCENT_WIDTH: usize = 4;
+const VOLUME_BAR_GAP: usize = 2;
 
-    let bar_width = volume_bar_width(volume, width);
+pub(super) fn volume_line<'a>(volume: f32, width: usize) -> Line<'a> {
+    let volume = volume.clamp(0.0, 1.0);
+    let (icon, fallback) = if volume == 0.0 { (Icon::Mute, "mut") } else { (Icon::Volume, "vol") };
+    let symbols = symbols();
+    let lead = if symbols.nerd_enabled() {
+        padded(&format!(" {}", symbols.nerd_or(icon, fallback)), VOLUME_ICON_WIDTH)
+    } else {
+        padded(fallback, VOLUME_ICON_WIDTH)
+    };
+    let percent = format!("{:.0}%", volume * 100.0);
+    let label = format!("{percent:>VOLUME_PERCENT_WIDTH$}");
+
+    let bar_width = volume_bar_width(width);
     // Nothing left to draw a bar in, so the number says it on its own -- the
     // part a user actually reads a volume off.
     if bar_width < 4 {
         return Line::from(Span::styled(
-            format!("{lead}{}", label.trim_start()),
+            format!("{lead}{label}"),
             Style::default().fg(Color::Gray),
         ));
     }
 
-    let filled = (f64::from(volume.min(1.0)) * bar_width as f64).round() as usize;
+    let filled = (f64::from(volume) * bar_width as f64).round() as usize;
     Line::from(vec![
-        Span::styled(lead, Style::default().fg(Color::DarkGray)),
+        Span::styled(lead, Style::default().fg(Color::Gray)),
         Span::styled("━".repeat(filled), Style::default().fg(Color::Gray)),
         Span::styled(
             "─".repeat(bar_width - filled),
             Style::default().fg(Color::DarkGray),
         ),
-        Span::styled(label, Style::default().fg(Color::Gray)),
+        Span::styled(format!("{}{label}", " ".repeat(VOLUME_BAR_GAP)), Style::default().fg(Color::Gray)),
     ])
 }
 
-pub(super) fn volume_bar_width(volume: f32, width: usize) -> usize {
-    let label = format!("  {:.0}%", volume * 100.0);
+pub(super) fn volume_bar_width(width: usize) -> usize {
     width
-        .saturating_sub(display_width("vol ") + display_width(&label))
+        .saturating_sub(VOLUME_ICON_WIDTH + VOLUME_BAR_GAP + VOLUME_PERCENT_WIDTH)
         .min(VOLUME_BAR_WIDTH)
 }
 
@@ -433,13 +453,22 @@ fn render_body_for_tab(frame: &mut Frame, now: &NowPlaying, snap: &Snapshot,
 
 pub(super) fn render_lyrics_controls(frame: &mut Frame, now: &NowPlaying, area: Rect, accent: Color, mouse: &mut MouseMap) {
     let timed = matches!(&now.lyrics, Panel::Ready(lyrics) if !lyrics.timed.is_empty());
-    let expand = mouse.hinted_label(if now.lyrics_expanded { " Restore " } else { " Expand " }, Some("e"), area.width);
+    let (expand_icon, expand_label) = if now.lyrics_expanded { (Icon::Restore, " Restore ") }
+        else { (Icon::Expand, " Expand ") };
+    let expand_label = if symbols().nerd_enabled() {
+        symbols().nerd_label(expand_icon, expand_label.trim())
+    } else { expand_label.to_owned() };
+    let expand = mouse.hinted_label(&expand_label, Some("e"), area.width);
     let expand_width = (expand.width() as u16).min(area.width);
     let expand_area = Rect::new(area.right() - expand_width, area.y, expand_width, 1);
     frame.render_widget(Paragraph::new(expand).style(Style::default().fg(accent).bg(shell::SURFACE)), expand_area);
     mouse.targets.push(MouseTarget::Area(expand_area, MouseAction::ToggleLyricsExpanded));
     let follow = if timed && now.follow_lyrics { " Following " } else if timed { " Follow lyrics " } else if matches!(now.lyrics, Panel::Ready(_)) { " Unsynced lyrics " } else { "" };
-    let follow = mouse.hinted_label(follow, timed.then_some("f"), area.width.saturating_sub(expand_width + 1));
+    let follow = if symbols().nerd_enabled() && timed {
+        let icon = if now.follow_lyrics { Icon::Check } else { Icon::Lyrics };
+        symbols().nerd_label(icon, follow.trim())
+    } else { follow.to_owned() };
+    let follow = mouse.hinted_label(&follow, timed.then_some("f"), area.width.saturating_sub(expand_width + 1));
     let follow_width = (follow.width() as u16).min(area.width.saturating_sub(expand_width + 1));
     let follow_area = Rect::new(area.x, area.y, follow_width, 1);
     frame.render_widget(Paragraph::new(follow).style(Style::default().fg(if timed { Color::Gray } else { Color::DarkGray })), follow_area);
@@ -481,6 +510,9 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
         .sum::<usize>();
     let roomy = roomy_width <= area.width as usize;
     let show_tab_keys = mouse.show_key_hints() && roomy_width + 8 <= area.width as usize;
+    let show_icons = symbols().nerd_enabled()
+        && roomy_width + 2 * choices.len() + if show_tab_keys { 2 * choices.len() } else { 0 }
+            <= usize::from(area.width);
     let tiny = compact_width > area.width as usize;
     let initials = area.width >= 12;
     let numbered_padding = if area.width >= 8 { " " } else { "" };
@@ -508,6 +540,14 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
             } else {
                 (index + 1).to_string()
             }
+        } else if show_icons {
+            let icon = match tab {
+                Tab::UpNext => Icon::Queue,
+                Tab::Lyrics => Icon::Lyrics,
+                Tab::Related => Icon::Related,
+                Tab::Comments => Icon::Comments,
+            };
+            symbols().nerd_label(icon, tab.label())
         } else {
             tab.label().to_string()
         };

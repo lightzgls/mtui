@@ -1,109 +1,20 @@
-//! Player actions share one row; smaller windows retain a single Actions menu.
+//! Dialogs for the player actions.
 
 use ratatui::Frame;
+use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 
-use crate::app::{App, MouseAction, NowPlaying, Tab, View};
+use crate::app::{App, MouseAction};
 use crate::app::controls::actions::PlaylistPicker;
 use crate::app::controls::playlist::Editor;
-use crate::ui::shell;
 use crate::ui::mouse::{MouseMap, MouseTarget};
 use crate::ui::palette::ambient;
 use crate::ui::text::{centred_offset, display_width, truncate};
 
 use super::dialog;
 use super::dialog::Chrome;
-
-pub(in crate::ui) fn bar(frame: &mut Frame, now: &NowPlaying, area: Rect, mouse: &mut MouseMap, view: Option<View>) {
-    if area.height < 3 || area.width < 12 {
-        return;
-    }
-    let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
-    frame.render_widget(Clear, row);
-    frame.render_widget(
-        Block::default().style(Style::default().bg(shell::SURFACE)),
-        row,
-    );
-    let menu_label = mouse.hinted_label("Actions", view.map(|_| "^P"), area.width);
-    let menu_width = menu_label.width() as u16 + 1;
-    let end = row.right() - menu_width;
-    let mut x = row.x;
-    let show_action_keys = mouse.show_key_hints() && view.is_some() && row.width >= 110;
-    let like = if now.like_pending {
-        " Updating… "
-    } else if now.liked == Some(true) {
-        " Liked "
-    } else {
-        " Like "
-    };
-    for (label, action, enabled, active) in [
-        (
-            like.to_owned(),
-            MouseAction::LikePlaying,
-            !now.like_pending,
-            now.liked == Some(true),
-        ),
-        (" Share ".into(), MouseAction::SharePlaying, true, false),
-        (
-            " Save to playlist ".into(),
-            MouseAction::SavePlaying,
-            true,
-            false,
-        ),
-        (
-            " Shuffle ".into(),
-            MouseAction::ShufflePlayback,
-            true,
-            false,
-        ),
-        (
-            format!(" Repeat: {} ", now.repeat.label()),
-            MouseAction::RepeatPlayback,
-            true,
-            now.repeat != crate::app::RepeatMode::Off,
-        ),
-        (" Output ".into(), MouseAction::ChooseOutput, true, false),
-    ] {
-        if display_width(&label) > usize::from(end.saturating_sub(x)) { break; }
-        let key = match action {
-            MouseAction::LikePlaying => Some("^L"),
-            MouseAction::SharePlaying => Some("^Y"),
-            MouseAction::SavePlaying => Some("^A"),
-            MouseAction::ChooseOutput => Some("^O"),
-            MouseAction::ShufflePlayback if view == Some(View::Playing) && now.tab == Tab::UpNext => Some("z"),
-            MouseAction::RepeatPlayback if view == Some(View::Playing) => Some("R"),
-            _ => None,
-        };
-        let label = mouse.hinted_label(&label, key.filter(|_| show_action_keys), end.saturating_sub(x));
-        let width = label.width() as u16;
-        if x + width > end {
-            break;
-        }
-        let rect = Rect::new(x, row.y, width, 1);
-        let style = Style::default().fg(if active {
-            Color::White
-        } else if enabled {
-            Color::Gray
-        } else {
-            Color::DarkGray
-        });
-        frame.render_widget(Paragraph::new(label).style(style), rect);
-        if enabled {
-            mouse.targets.push(MouseTarget::Area(rect, action));
-        }
-        x += width + 3;
-    }
-    let rect = Rect::new(end, row.y, menu_width, 1);
-    frame.render_widget(
-        Paragraph::new(menu_label).style(Style::default().fg(Color::Gray)),
-        rect,
-    );
-    mouse
-        .targets
-        .push(MouseTarget::Area(rect, MouseAction::OpenPlayerActions));
-}
 
 fn chrome(frame: &mut Frame, title: &str, height: u16, mouse: &mut MouseMap) -> dialog::Dialog {
     dialog::render(
@@ -140,7 +51,7 @@ pub(in crate::ui) fn share(frame: &mut Frame, url: &str, notice: Option<&str>, m
             1,
         );
         frame.render_widget(
-        Paragraph::new(mouse.hinted_label(" Copy link ", Some("Enter"), button.width)).style(
+        Paragraph::new(mouse.hinted_label(&format!(" {} ", symbols().nerd_label(Icon::Copy, "Copy link")), Some("Enter"), button.width)).style(
                 Style::default()
                     .fg(Color::White)
                     .add_modifier(Modifier::UNDERLINED),
@@ -237,9 +148,9 @@ pub(in crate::ui) fn playlists(
         }
     }
     let footer = dialog.footer;
-    let refresh = mouse.hinted_label("Refresh", Some("r"), footer.width);
+    let refresh = mouse.hinted_label(&symbols().nerd_label(Icon::Refresh, "Refresh"), Some("r"), footer.width);
     let right = refresh.width() as u16;
-    let create = mouse.hinted_label("New playlist", Some("N"), footer.width.saturating_sub(right + 1));
+    let create = mouse.hinted_label(&symbols().nerd_label(Icon::Plus, "New playlist"), Some("N"), footer.width.saturating_sub(right + 1));
     let create_width = create.width() as u16;
     let available = footer.width.saturating_sub(right + create_width + 2);
     frame.render_widget(
@@ -324,9 +235,7 @@ pub(in crate::ui) fn overlay(frame: &mut Frame, app: &App, mouse: &mut MouseMap)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::Track;
     use ratatui::{Terminal, backend::TestBackend};
-    use std::time::Duration;
 
     #[test]
     fn dialogs_keep_the_selected_playlist_visible_and_respect_pending_states() {
@@ -407,55 +316,6 @@ mod tests {
                 &format!("player-share-{width}x{height}"),
                 terminal.backend().buffer(),
             );
-        }
-    }
-
-    #[test]
-    fn narrow_bar_retains_actions_and_wide_bar_has_every_control() {
-        let track = Track {
-            id: "v".into(),
-            title: "Song".into(),
-            uploader: "Artist".into(),
-            album: None,
-            artist_ref: None,
-            duration: Some(Duration::from_secs(180)),
-        };
-        let now = NowPlaying::new(&track);
-        for width in [24, 48, 80, 100, 160] {
-            let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
-            let mut mouse = MouseMap::default();
-            terminal
-                .draw(|f| {
-                    f.render_widget(
-                        Paragraph::new("@".repeat(width as usize)),
-                        Rect::new(0, 2, width, 1),
-                    );
-                    bar(f, &now, f.area(), &mut mouse, Some(View::Playing));
-                })
-                .unwrap();
-            assert!(
-                (0..width).all(|x| terminal.backend().buffer()[(x, 2)].symbol() != "@"),
-                "old hints leaked into the action row"
-            );
-            assert_eq!(
-                mouse.action_at(width - 2, 2),
-                Some(MouseAction::OpenPlayerActions)
-            );
-            if width >= 100 {
-                for action in [
-                    MouseAction::LikePlaying,
-                    MouseAction::SharePlaying,
-                    MouseAction::SavePlaying,
-                    MouseAction::ShufflePlayback,
-                    MouseAction::RepeatPlayback,
-                    MouseAction::ChooseOutput,
-                ] {
-                    assert!(
-                        (0..width).any(|x| mouse.action_at(x, 2) == Some(action)),
-                        "missing {action:?}"
-                    );
-                }
-            }
         }
     }
 }
