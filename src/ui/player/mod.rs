@@ -516,6 +516,7 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
     let tiny = compact_width > area.width as usize;
     let initials = area.width >= 12;
     let numbered_padding = if area.width >= 8 { " " } else { "" };
+    let bordered = roomy && area.height >= 2;
 
     let mut x = area.x;
     for &tab in choices {
@@ -554,16 +555,26 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
         let right = if roomy { " " } else { "" };
         let left = if tiny { numbered_padding } else { " " };
         let key = (index + 1).to_string();
-        let mut rendered = mouse.hinted_label(&format!("{left}{label}{right}"),
+        let text = if bordered { label } else { format!("{left}{label}{right}") };
+        let mut rendered = mouse.hinted_label(&text,
             show_tab_keys.then_some(key.as_str()), area.width);
-        let rendered_width = rendered.width() as u16;
+        let rendered_width = rendered.width() as u16 + if bordered { 2 } else { 0 };
         mouse.targets.push(MouseTarget::Area(
             Rect::new(x, area.y, rendered_width, area.height),
             MouseAction::OpenTab(tab),
         ));
         x = x.saturating_add(rendered_width);
         rendered = button_style(rendered, style);
+        let border = style.fg(if selected { ambient } else { Color::DarkGray });
+        if bordered {
+            labels.push(Span::styled("│", border));
+        }
         labels.extend(rendered.spans);
+        if bordered {
+            labels.push(Span::styled("│", border));
+            rule.push(Span::styled(format!("╰{}╯", "─".repeat(usize::from(rendered_width - 2))), border));
+            continue;
+        }
 
         // Under the letters rather than under the padding, so the rule reads as
         // belonging to the name above it rather than to the gap beside it.
