@@ -384,6 +384,14 @@ pub(super) fn render_active_footer(
     ] {
         render_footer_button(frame, rect, &label, action, style.bg(shell::BUTTON_SURFACE), mouse);
     }
+    // Rewrite the full Like button, including its padding, as its label changes.
+    let like = like.intersection(frame.area());
+    if !like.is_empty() {
+        let buffer = frame.buffer_mut();
+        for x in like.x..like.right() {
+            buffer[(x, like.y)].set_diff_option(CellDiffOption::AlwaysUpdate);
+        }
+    }
     render_footer_timeline(frame, snap, now.duration, accent, row(3), mouse);
 }
 

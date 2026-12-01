@@ -2307,6 +2307,30 @@ fn player_caption_stays_below_the_fitted_cover_and_owns_its_links() {
 }
 
 #[test]
+fn footer_like_button_overwrites_leftover_text_when_liked() {
+    let mut now = preview_now();
+    let cover = Cover::solid(32, 32);
+    let art = ArtCache::default();
+    for (width, height) in [(48, 18), (160, 42)] {
+        now.liked = Some(false);
+        let (previous, _) = drawn_screen(width, height, View::Home, &now, &[], &art, &cover);
+        now.liked = Some(true);
+        let (next, mouse) = drawn_screen(width, height, View::Home, &now, &[], &art, &cover);
+        let area = mouse.targets.iter().find_map(|target| match target {
+            MouseTarget::Area(area, MouseAction::LikePlaying) => Some(*area),
+            _ => None,
+        }).unwrap();
+        let mut screen = previous.clone();
+        screen[(area.right() - 1, area.y)].set_symbol("e");
+        for (x, y, cell) in previous.diff_iter(&next) {
+            screen[(x, y)] = cell.clone();
+        }
+        let label: String = (area.x..area.right()).map(|x| screen[(x, area.y)].symbol()).collect();
+        assert_eq!(label.trim(), crate::terminal::navigation::current().nerd_label(crate::terminal::navigation::Icon::Heart, "Liked"));
+    }
+}
+
+#[test]
 fn footer_controls_keep_clear_side_and_bottom_margins() {
     let mut now = preview_now();
     now.tab = Tab::Lyrics;
