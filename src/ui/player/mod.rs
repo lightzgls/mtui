@@ -509,26 +509,33 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
         .map(|tab| display_width(tab.label()) + 1)
         .sum::<usize>();
     let roomy = roomy_width <= area.width as usize;
-    let show_tab_keys = mouse.show_key_hints() && roomy_width + 8 <= area.width as usize;
+    let gaps = choices.len().saturating_sub(1);
+    let spacing = if roomy_width + gaps <= usize::from(area.width) { gaps } else { 0 };
     let show_icons = symbols().nerd_enabled()
-        && roomy_width + 2 * choices.len() + if show_tab_keys { 2 * choices.len() } else { 0 }
+        && roomy_width + spacing + 2 * choices.len() <= usize::from(area.width);
+    let show_tab_keys = mouse.show_key_hints()
+        && roomy_width + spacing + 2 * choices.len() * (1 + usize::from(show_icons))
             <= usize::from(area.width);
     let tiny = compact_width > area.width as usize;
     let initials = area.width >= 12;
     let numbered_padding = if area.width >= 8 { " " } else { "" };
-    let bordered = roomy && area.height >= 2;
 
     let mut x = area.x;
-    for &tab in choices {
+    for (slot, &tab) in choices.iter().enumerate() {
+        if spacing > 0 && slot > 0 {
+            labels.push(Span::raw(" "));
+            rule.push(Span::raw(" "));
+            x = x.saturating_add(1);
+        }
         let index = tab.index();
         let selected = tab == open;
         let style = if selected {
             Style::default()
                 .fg(ambient)
-                .bg(shell::SURFACE)
+                .bg(shell::BUTTON_SURFACE)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(Color::Gray).bg(shell::BUTTON_SURFACE)
         };
         // At the panel's minimum width, one leading cell per tab keeps all four
         // names visible. Extremely narrow windows retain every destination as
@@ -555,26 +562,16 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
         let right = if roomy { " " } else { "" };
         let left = if tiny { numbered_padding } else { " " };
         let key = (index + 1).to_string();
-        let text = if bordered { label } else { format!("{left}{label}{right}") };
-        let mut rendered = mouse.hinted_label(&text,
+        let mut rendered = mouse.hinted_label(&format!("{left}{label}{right}"),
             show_tab_keys.then_some(key.as_str()), area.width);
-        let rendered_width = rendered.width() as u16 + if bordered { 2 } else { 0 };
+        let rendered_width = rendered.width() as u16;
         mouse.targets.push(MouseTarget::Area(
             Rect::new(x, area.y, rendered_width, area.height),
             MouseAction::OpenTab(tab),
         ));
         x = x.saturating_add(rendered_width);
         rendered = button_style(rendered, style);
-        let border = style.fg(if selected { ambient } else { Color::DarkGray });
-        if bordered {
-            labels.push(Span::styled("│", border));
-        }
         labels.extend(rendered.spans);
-        if bordered {
-            labels.push(Span::styled("│", border));
-            rule.push(Span::styled(format!("╰{}╯", "─".repeat(usize::from(rendered_width - 2))), border));
-            continue;
-        }
 
         // Under the letters rather than under the padding, so the rule reads as
         // belonging to the name above it rather than to the gap beside it.

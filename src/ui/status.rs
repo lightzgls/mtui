@@ -382,7 +382,7 @@ pub(super) fn render_active_footer(
             quiet,
         ),
     ] {
-        render_footer_button(frame, rect, &label, action, style.bg(Color::Rgb(44, 44, 44)), mouse);
+        render_footer_button(frame, rect, &label, action, style.bg(shell::BUTTON_SURFACE), mouse);
     }
     render_footer_timeline(frame, snap, now.duration, accent, row(3), mouse);
 }

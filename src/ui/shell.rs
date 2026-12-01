@@ -20,6 +20,7 @@ use super::text::{display_width, truncate};
 
 pub(super) const BACKGROUND: Color = Color::Rgb(12, 12, 12);
 pub(super) const SURFACE: Color = Color::Rgb(26, 26, 26);
+pub(super) const BUTTON_SURFACE: Color = Color::Rgb(44, 44, 44);
 
 pub(super) fn regions(area: Rect) -> [Rect; 3] {
     let [header, content, _, status] = Layout::vertical([
