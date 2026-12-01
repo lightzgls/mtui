@@ -271,9 +271,9 @@ pub(super) fn render_active_footer(
     let pause = match snap.state {
         PlayState::Paused | PlayState::Idle => symbols.play(),
         PlayState::Buffering => symbols.nerd_or(Icon::Loading, "~"),
-        PlayState::Playing => symbols.nerd_or(Icon::Pause, "Ⅱ"),
+        PlayState::Playing => symbols.nerd_or(Icon::Pause, "II"),
     };
-    let repeat_icon = symbols.nerd_or(Icon::Repeat, "↻");
+    let repeat_icon = symbols.nerd_or(Icon::Repeat, "R");
     let repeat_label = if now.repeat == RepeatMode::One {
         format!("{repeat_icon}1")
     } else {
@@ -285,13 +285,13 @@ pub(super) fn render_active_footer(
     for (rect, label, action, style) in [
         (
             shuffle,
-            symbols.nerd_or(Icon::Shuffle, "⇄"),
+            symbols.nerd_or(Icon::Shuffle, "S"),
             MouseAction::ShufflePlayback,
             quiet,
         ),
         (
             previous,
-            symbols.nerd_or(Icon::Previous, "‹"),
+            symbols.nerd_or(Icon::Previous, "<"),
             MouseAction::PreviousTrack,
             button,
         ),
@@ -303,7 +303,7 @@ pub(super) fn render_active_footer(
         ),
         (
             next,
-            symbols.nerd_or(Icon::Next, "›"),
+            symbols.nerd_or(Icon::Next, ">"),
             MouseAction::NextTrack,
             button,
         ),

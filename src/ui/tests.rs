@@ -2409,7 +2409,7 @@ fn home_and_player_center_the_pause_glyph_inside_its_mouse_button() {
             let button: String = (x..end).map(|col| buf[(col, y)].symbol()).collect();
             assert_eq!(
                 button.trim(),
-                crate::terminal::navigation::current().nerd_or(crate::terminal::navigation::Icon::Pause, "Ⅱ")
+                crate::terminal::navigation::current().nerd_or(crate::terminal::navigation::Icon::Pause, "II")
             );
             assert_eq!(
                 columns.len(),

@@ -193,11 +193,12 @@ impl Symbols {
 }
 
 pub fn current() -> Symbols {
-    // Opt-in for the prototype. Pseudoconsoles cannot inspect the visible font.
+    // Tests can render both symbol sets without depending on the host font.
+    #[cfg(test)]
     static NERD_PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    #[cfg(test)]
     if *NERD_PREVIEW.get_or_init(|| {
         std::env::var("MTUI_NERD_FONT_PREVIEW").as_deref() == Ok("1")
-            || std::env::args_os().any(|arg| arg == "--nerd-font-preview")
     }) {
         return Symbols::NERD;
     }
