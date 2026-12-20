@@ -626,7 +626,8 @@ in `mtui.log` inside the configuration directory. The log rotates at 1 MiB and
 keeps one backup as `mtui.log.1`. URLs and credential-bearing messages are
 redacted; cookies, tokens, and song titles are not intentionally logged.
 Use **Menu → Copy diagnostics** to share MTUI and playback tool versions, the
-platform, and a brief summary of the latest playback error in this session.
+platform, the latest playback error, and the last automatic session renewal
+result for this run.
 The report contains no raw log lines, account data, or listening history. If
 your terminal blocks clipboard access, the report is also shown on screen.
 
@@ -645,7 +646,8 @@ alone does not discard the pending report. YouTube account history must be
 enabled for writes to appear. Pending reports are only delivered under the
 credentials present when the track started. A credential change or upgrade
 from a version without that binding retires older pending reports. The local
-listening journal is retained. Logout and account changes clear the current
+listening journal is retained. Silent session renewal keeps the current song
+and queue playing while refreshing account data. Logout and account changes clear the current
 playback and browsing view so the next session cannot see the previous account's
 tracks.
 

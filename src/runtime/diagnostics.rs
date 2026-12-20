@@ -42,17 +42,18 @@ pub(crate) fn note_playback_failure(failure: &'static str) {
     }
 }
 
-pub(crate) fn report() -> String {
+pub(crate) fn report(last_renewal: Option<&'static str>) -> String {
     let runtime = JS_RUNTIME.get().map_or_else(|| "unavailable".into(), |(name, (major, minor, patch))| {
         format!("{name} {major}.{minor}.{patch}")
     });
     let latest = LAST_PLAYBACK_FAILURE.lock().ok().and_then(|latest| *latest);
     format!(
-        "MTUI {}\nOS: {} ({})\nyt-dlp: {}\nJavaScript runtime: {}\nPO token provider: {}\nLatest playback error: {}",
+        "MTUI {}\nOS: {} ({})\nyt-dlp: {}\nJavaScript runtime: {}\nPO token provider: {}\nLatest playback error: {}\nLatest automatic session renewal: {}",
         env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH,
         YTDLP_VERSION.get().map_or("unknown", String::as_str), runtime,
         PROVIDER_VERSION.get().copied().unwrap_or("unavailable"),
         latest.unwrap_or("None in this session"),
+        last_renewal.unwrap_or("None in this session"),
     )
 }
 

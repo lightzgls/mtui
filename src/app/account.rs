@@ -24,6 +24,7 @@ pub(super) struct SessionState {
     sign_in_prompted: bool,
     renewal: Renewal,
     renewal_scope: Option<String>,
+    pub(super) last_renewal: Option<&'static str>,
 }
 
 impl SessionState {
@@ -112,14 +113,19 @@ impl App {
     pub(super) fn apply_session_renewal(&mut self, result: Result<(), RenewalFailure>) {
         self.session.task = SessionTask::Idle;
         let previous_scope = self.session.renewal_scope.take();
+        self.session.last_renewal = Some(match &result {
+            Ok(()) => "succeeded",
+            Err(RenewalFailure::Temporary(_)) => "deferred",
+            Err(RenewalFailure::SignInRequired) => "sign-in required",
+        });
         match result {
             Ok(()) => {
                 crate::runtime::diagnostics::info("auth", "saved Music session renewed automatically");
                 if previous_scope != Cookies::active_report_scope() {
-                    // Cookie rotation cannot prove the profile still belongs to
-                    // the same account. Drop derived data before showing it again.
-                    self.clear_account_pages();
+                    // The report scope covers every cookie. Silent rotation
+                    // invalidates private data, but isn't a request to stop audio.
                     self.clear_account_actions();
+                    self.clear_account_cache();
                     self.reset_library();
                     if self.view == View::Library {
                         self.open_library();
@@ -182,20 +188,41 @@ impl App {
         if in_library {
             self.view = View::Library;
         }
+        self.clear_account_cache();
+    }
+
+    fn clear_account_cache(&mut self) {
+        // Back and search snapshots can contain private playlists.
+        self.history.clear();
+        self.search_page = None;
         self.player_back = None;
         self.back_to = View::Home;
         self.search_origin = View::Home;
-        self.query.clear();
-        self.query_cursor = 0;
-        self.results.clear();
-        self.search_items.clear();
-        self.browsing = None;
-        self.browsing_endpoint = None;
-        self.collection = None;
-        self.collection_error = None;
-        self.artist = None;
-        self.selected = 0;
-        self.offset = 0;
+        let showing_search = self.view == View::Tracks && self.browsing.is_none();
+        if !showing_search {
+            if self.mode != crate::app::Mode::Editing {
+                self.query.clear();
+                self.query_cursor = 0;
+            }
+            self.results.clear();
+            self.search_items.clear();
+            self.collection = None;
+            self.collection_error = None;
+            self.selected = 0;
+            self.offset = 0;
+            if self.view == View::Tracks && self.browsing_endpoint.is_some() {
+                // Re-fetch a visible collection without reusing its private title or rows.
+                self.cancel_page_request();
+                self.browsing = Some("Collection".into());
+                self.reload_collection();
+            } else {
+                self.browsing = None;
+                self.browsing_endpoint = None;
+            }
+        }
+        if self.view != View::Artist {
+            self.artist = None;
+        }
         self.menu = None;
         if !matches!(self.overlay, Overlay::Settings) {
             self.overlay = Overlay::None;
@@ -250,7 +277,8 @@ mod tests {
 
     #[test]
     fn session_switch_discards_private_collections_and_rejects_late_browse() {
-        let (mut app, _driver, _requests) = fixture();
+        let (mut app, driver, _requests) = fixture();
+        app.play_collection(0, false);
         let endpoint = BrowseEndpoint::new("VLLM");
         app.view = View::Tracks;
         app.browsing = Some("Private list".into());
@@ -258,6 +286,8 @@ mod tests {
         app.push_current_page();
         let request_id = app.begin_page_request(PageRequestKind::Browse);
         app.clear_account_pages();
+        assert!(app.now.is_none());
+        assert!(driver.commands.try_iter().any(|cmd| matches!(cmd, crate::player::Command::Stop)));
 
         app.apply(Response::Browsed {
             request_id,
@@ -273,9 +303,82 @@ mod tests {
         assert!(!app.page_loading());
     }
 
+    fn check_renewal_during_playback(rotated: bool, resolved: bool) {
+        use crate::app::testing::scenarios::resolve;
+        use crate::player::{Command, PlayState};
+
+        let (mut app, driver, _requests) = fixture();
+        app.play_collection(0, false);
+        if resolved {
+            resolve(&mut app, 0);
+            driver.snapshot.lock().unwrap().state = PlayState::Playing;
+        }
+        app.open_player();
+        assert_eq!(app.view, View::Playing);
+        app.now.as_mut().unwrap().liked = Some(true);
+        app.session.task = super::SessionTask::Renewing;
+        app.session.renewal_scope = if rotated {
+            Some("previous-session".into())
+        } else {
+            super::Cookies::active_report_scope()
+        };
+        app.apply(Response::SessionRenewed {
+            generation: app.source.session_generation(), result: Ok(()),
+        });
+
+        let stopped = driver.commands.try_iter().any(|cmd| matches!(cmd, Command::Stop));
+        assert_eq!((app.view, app.now.as_ref().map(|now| now.video_id.as_str()), stopped),
+                   (View::Playing, Some("song-0"), false));
+        assert_eq!(app.now.as_ref().unwrap().queue.len(), 4);
+        assert_eq!(app.now.as_ref().unwrap().liked, (!rotated).then_some(true));
+        assert_eq!(app.playback.is_loading(), !resolved);
+        assert!(app.playback.listening_track().is_some());
+        let report = crate::runtime::diagnostics::report(app.session.last_renewal);
+        assert!(report.contains("Latest automatic session renewal: succeeded"));
+    }
+
+    #[test]
+    fn automatic_renewal_keeps_playing_when_cookies_rotate() {
+        check_renewal_during_playback(true, true);
+    }
+
+    #[test]
+    fn automatic_renewal_keeps_loading_when_cookies_rotate() {
+        check_renewal_during_playback(true, false);
+    }
+
+    #[test]
+    fn automatic_renewal_keeps_playing_with_unchanged_cookies() {
+        check_renewal_during_playback(false, true);
+    }
+
+    #[test]
+    fn automatic_renewal_reloads_an_open_collection_without_stopping_its_song() {
+        let (mut app, driver, requests) = fixture();
+        let endpoint = BrowseEndpoint::new("VLLM");
+        app.browsing = Some("Private list".into());
+        app.browsing_endpoint = Some(endpoint.clone());
+        app.play_collection(0, false);
+        let old_request = app.begin_page_request(PageRequestKind::Browse);
+        app.session.renewal_scope = Some("previous-session".into());
+        app.apply(Response::SessionRenewed {
+            generation: app.source.session_generation(), result: Ok(()),
+        });
+
+        assert_eq!(app.view, View::Tracks);
+        assert_eq!(app.now.as_ref().unwrap().video_id, "song-0");
+        assert!(!driver.commands.try_iter().any(|cmd| matches!(cmd, crate::player::Command::Stop)));
+        assert!(app.results.is_empty());
+        assert!(!app.accept_page_response(old_request));
+        assert!(requests.try_iter().any(|request| matches!(request,
+            Request::OpenBrowse { endpoint: requested, request_id, .. }
+                if requested == endpoint && request_id != old_request)));
+    }
+
     #[test]
     fn automatic_renewal_reloads_home_and_rejects_the_old_guest_feed() {
         let (mut app, _driver, requests) = fixture();
+        app.session.renewal_scope = super::Cookies::active_report_scope();
         app.view = View::Home;
         app.session.task = super::SessionTask::Renewing;
         app.home = vec![Shelf { title: "Guest Home".into(), cards: Vec::new() }];
@@ -310,6 +413,7 @@ mod tests {
     #[test]
     fn automatic_renewal_retries_the_visible_library_without_resetting_its_category() {
         let (mut app, _driver, requests) = fixture();
+        app.session.renewal_scope = super::Cookies::active_report_scope();
         app.view = View::Library;
         app.library.connected = true;
         app.library.category = Category::Songs;

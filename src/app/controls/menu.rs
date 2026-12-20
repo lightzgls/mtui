@@ -874,7 +874,7 @@ impl App {
             }
             MenuAction::OpenHelp => self.open_menu(MenuPage::Help),
             MenuAction::CopyDiagnostics => {
-                let report = crate::runtime::diagnostics::report();
+                let report = crate::runtime::diagnostics::report(self.session.last_renewal);
                 let notice = crate::desktop::clipboard::copy_diagnostics(&report)
                     .unwrap_or("Could not copy. Select the report to copy it.");
                 self.overlay = Overlay::Message {

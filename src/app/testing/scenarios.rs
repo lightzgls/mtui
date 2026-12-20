@@ -1738,7 +1738,7 @@ fn resolved_stream(index: usize) -> StreamUrl {
     }
 }
 
-fn resolve(app: &mut App, index: usize) {
+pub(in crate::app) fn resolve(app: &mut App, index: usize) {
     app.apply(Response::Resolved {
         id: track(index).id, title: track(index).title,
         stream: Ok(resolved_stream(index)),
