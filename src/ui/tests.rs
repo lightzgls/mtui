@@ -72,6 +72,7 @@ use super::status::HINTS_AWAY;
 use super::status::HINTS_BROWSE;
 use super::status::HINTS_EDITING;
 use super::status::HINTS_PLAYING;
+use super::status::FooterContext;
 use super::status::HINTS_WIDTH;
 use super::status::MIN_WIDTH_WITH_STATUS_VOLUME;
 use super::status::MINI_PLAYER_FLOOR;
@@ -2200,15 +2201,17 @@ fn drawn_screen(
             let footer = shell::footer_content(footer);
             render_active_footer(
                 frame,
-                now,
-                &snap,
-                "",
-                if view == View::Home { HINTS_AWAY } else { HINTS_PLAYING },
-                accent,
+                FooterContext {
+                    now,
+                    snap: &snap,
+                    status: "",
+                    hint: if view == View::Home { HINTS_AWAY } else { HINTS_PLAYING },
+                    accent,
+                    show_identity: view != View::Playing
+                        || !super::player::has_player_identity(&player_layout(main, now, Some(cover), None)),
+                },
                 footer,
                 &mut mouse,
-                view != View::Playing
-                    || !super::player::has_player_identity(&player_layout(main, now, Some(cover), None)),
             );
             palette::apply(frame, Some(cover), None);
         })

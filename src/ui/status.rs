@@ -70,7 +70,12 @@ pub(super) fn render_status(frame: &mut Frame, app: &App, area: Rect, mouse: &mu
         })
     };
     if area.height >= 4 && let Some(now) = &app.now {
-        render_active_footer(frame, now, &snap, status, hint, accent, area, mouse, show_identity);
+        render_active_footer(
+            frame,
+            FooterContext { now, snap: &snap, status, hint, accent, show_identity },
+            area,
+            mouse,
+        );
         return;
     }
     let track = app.now.as_ref().map(|now| MiniTrack {
@@ -107,17 +112,22 @@ pub(super) struct PlayerStrip<'a> {
     pub(super) keys: Option<View>,
 }
 
+pub(super) struct FooterContext<'a> {
+    pub(super) now: &'a NowPlaying,
+    pub(super) snap: &'a Snapshot,
+    pub(super) status: &'a str,
+    pub(super) hint: &'a str,
+    pub(super) accent: Color,
+    pub(super) show_identity: bool,
+}
+
 pub(super) fn render_active_footer(
     frame: &mut Frame,
-    now: &NowPlaying,
-    snap: &Snapshot,
-    status: &str,
-    hint: &str,
-    accent: Color,
+    context: FooterContext<'_>,
     area: Rect,
     mouse: &mut MouseMap,
-    show_identity: bool,
 ) {
+    let FooterContext { now, snap, status, hint, accent, show_identity } = context;
     let symbols = symbols();
     let row = |offset| {
         Rect::new(
