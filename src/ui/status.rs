@@ -139,13 +139,16 @@ pub(super) fn render_active_footer(
     };
     let top = row(0);
     let wide = area.width >= 114;
+    let full_download = !wide || area.width >= 148;
+    // Leave space for volume, all five buttons and the right gutter.
+    let reserved = if full_download { 82 } else { 73 };
     let control_row = row(1);
     // Odd-width buttons give one-cell glyphs a true center on the terminal grid.
     let side_button = if wide { 5 } else { 3 };
     let transport_width = control_row.width.min(4 * side_button + 7);
     let transport_left = (control_row.width - transport_width) / 2;
     let transport_left = if wide {
-        transport_left.min(control_row.width.saturating_sub(transport_width + 62))
+        transport_left.min(control_row.width.saturating_sub(transport_width + reserved))
     } else {
         transport_left
     };
@@ -166,14 +169,24 @@ pub(super) fn render_active_footer(
         row(2)
     };
 
-    let regular_tools = tools_row.width >= 39;
+    let regular_tools = tools_row.width >= 54;
+    let compact = tools_row.width < 37;
     let action_widths = if regular_tools {
-        [10, 9, 9, 8]
+        [10, 9, 9, 8, if full_download { 14 } else { 5 }]
+    } else if !compact {
+        [8, 7, 7, 6, 5]
+    } else if tools_row.width >= 31 {
+        [5, 7, 6, 5, 4]
     } else {
-        [5, 7, 7, 6]
+        [3, 3, 3, 3, 3]
     };
-    let gap = u16::from(tools_row.width >= 28);
-    let actions_width = action_widths.iter().sum::<u16>() + gap * 3;
+    let button_width = action_widths.iter().sum::<u16>();
+    let gap = if tools_row.width >= 48 && tools_row.width >= button_width + 8 {
+        2
+    } else {
+        u16::from(tools_row.width >= 19)
+    };
+    let actions_width = button_width + gap * 4;
     let volume_room = if wide {
         tools_row.width.saturating_sub(actions_width + gap)
     } else {
@@ -198,7 +211,7 @@ pub(super) fn render_active_footer(
     );
     let actions_left = dock.x + dock_volume + volume_gap;
     let actions_row = Rect::new(actions_left, dock.y, dock.right() - actions_left, dock.height);
-    let [output, like, share, save] = Layout::horizontal(action_widths.map(Constraint::Length))
+    let [output, like, share, save, download] = Layout::horizontal(action_widths.map(Constraint::Length))
         .spacing(gap)
         .areas(actions_row);
     let volume = if wide {
@@ -213,7 +226,7 @@ pub(super) fn render_active_footer(
         .map(|failure| format!("{failure} · r retry · n skip"));
     let feedback = retry.as_deref().or(failure).unwrap_or(muted_feedback);
     let shortcuts = if wide && mouse.show_key_hints() && !hint.is_empty() && hint != HINTS_EDITING {
-        "Space play/pause   ^L like   ^Y share   ^A save   ^O output   ^P commands"
+        "Space play/pause   ^L like   ^Y share   ^A save   ^D download   ^O output   ^P commands"
     } else {
         hint
     };
@@ -343,63 +356,41 @@ pub(super) fn render_active_footer(
         render_volume_control(frame, snap.volume, inset);
         register_volume_targets(mouse, inset);
     }
-    let like_label = match (now.like_pending, now.liked == Some(true)) {
-        (true, _) => symbols.nerd_label(Icon::Loading, "Wait"),
-        (false, true) => symbols.nerd_label(Icon::Heart, "Liked"),
-        (false, false) => symbols.nerd_label(Icon::HeartOutline, "Like"),
+    let online = !now.video_id.starts_with("local:");
+    let (heart, like_label) = match (now.like_pending, now.liked == Some(true)) {
+        (true, _) => (Icon::Loading, "Wait"),
+        (false, true) => (Icon::Heart, "Liked"),
+        (false, false) => (Icon::HeartOutline, "Like"),
     };
-    for (rect, label, action, style) in [
-        (
-            output,
-            if regular_tools {
-                symbols.nerd_label(Icon::Output, "Output")
-            } else {
-                "Out".into()
-            },
-            Some(MouseAction::ChooseOutput),
-            quiet,
-        ),
-        (
-            like,
-            like_label,
-            (!now.like_pending).then_some(MouseAction::LikePlaying),
-            if now.like_pending {
-                Style::default().fg(Color::DarkGray)
-            } else if now.liked == Some(true) {
-                active
-            } else {
-                quiet
-            },
-        ),
-        (
-            share,
-            if regular_tools {
-                symbols.nerd_label(Icon::Share, "Share")
-            } else {
-                "Share".into()
-            },
-            Some(MouseAction::SharePlaying),
-            quiet,
-        ),
-        (
-            save,
-            if regular_tools {
-                symbols.nerd_label(Icon::SaveTrack, "Save")
-            } else {
-                "Save".into()
-            },
-            Some(MouseAction::SavePlaying),
-            quiet,
-        ),
+    let like_style = if now.liked == Some(true) { active } else { quiet };
+    for (rect, icon, label, short, action, style) in [
+        (output, Icon::Output, if compact { "Out" } else { "Output" }, "O",
+            Some(MouseAction::ChooseOutput), quiet),
+        (like, heart, like_label, "L",
+            (online && !now.like_pending).then_some(MouseAction::LikePlaying), like_style),
+        (share, Icon::Share, "Share", "Y", online.then_some(MouseAction::SharePlaying), quiet),
+        (save, Icon::SaveTrack, "Save", "S", online.then_some(MouseAction::SavePlaying), quiet),
+        (download, Icon::Download, if now.downloaded { "Downloaded" } else { "Download" }, "D", online.then_some(MouseAction::DownloadPlaying), quiet),
     ] {
+        let label = if tools_row.width < 31 {
+            symbols.nerd_or(icon, short).into()
+        } else if rect == download && rect.width < 12 {
+            if now.downloaded { "OK".into() } else { symbols.nerd_or(icon, "DL").into() }
+        } else if regular_tools || (rect == like && !compact) {
+            symbols.nerd_label(icon, label)
+        } else {
+            label.into()
+        };
+        let style = if action.is_none() { quiet.fg(Color::DarkGray) } else { style };
         render_footer_button(frame, rect, &label, action, style.bg(shell::BUTTON_SURFACE), mouse);
     }
-    // Rewrite the full Like button, including its padding, as its label changes.
-    let like = like.intersection(frame.area());
-    if !like.is_empty() {
+    // Refresh the entire dock, including the blank cells between buttons.
+    // The Windows backend uses these cells to anchor labels after icon glyphs.
+    let dock = dock.intersection(frame.area());
+    if !dock.is_empty() {
         let buffer = frame.buffer_mut();
-        for x in like.x..like.right() {
-            buffer[(x, like.y)].set_diff_option(CellDiffOption::AlwaysUpdate);
+        for x in dock.x..dock.right() {
+            buffer[(x, dock.y)].set_diff_option(CellDiffOption::AlwaysUpdate);
         }
     }
     render_footer_timeline(frame, snap, now.duration, accent, row(3), mouse);

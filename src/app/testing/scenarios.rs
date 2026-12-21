@@ -600,7 +600,7 @@ fn key_hints_change_labels_without_hiding_controls_or_disabling_shortcuts() {
             assert!(!text.contains(" Up "));
             assert!(!text.contains(" Down "));
             assert!(!text.contains(" Remove "));
-            for action in [MouseAction::LikePlaying, MouseAction::SharePlaying, MouseAction::SavePlaying, MouseAction::ChooseOutput] {
+            for action in [MouseAction::LikePlaying, MouseAction::SharePlaying, MouseAction::SavePlaying, MouseAction::DownloadPlaying, MouseAction::ChooseOutput] {
                 assert!((0..height).any(|y| (0..width).any(|x| mouse.action_at(x, y) == Some(action))),
                     "missing {action:?} at {width}x{height}");
             }

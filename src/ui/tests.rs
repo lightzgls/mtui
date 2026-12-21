@@ -2371,7 +2371,7 @@ fn footer_controls_keep_clear_side_and_bottom_margins() {
                 }
             }
             for action in [
-                MouseAction::LikePlaying, MouseAction::SharePlaying, MouseAction::SavePlaying,
+                MouseAction::LikePlaying, MouseAction::SharePlaying, MouseAction::SavePlaying, MouseAction::DownloadPlaying,
                 MouseAction::ChooseOutput, MouseAction::ShufflePlayback, MouseAction::RepeatPlayback,
             ] {
                 assert!((content.y..content.bottom()).any(|y|
@@ -2379,7 +2379,7 @@ fn footer_controls_keep_clear_side_and_bottom_margins() {
                     "missing {action:?} at {width}x{height}");
             }
             let mut previous_right = None;
-            for action in [MouseAction::ChooseOutput, MouseAction::LikePlaying, MouseAction::SharePlaying, MouseAction::SavePlaying] {
+            for action in [MouseAction::ChooseOutput, MouseAction::LikePlaying, MouseAction::SharePlaying, MouseAction::SavePlaying, MouseAction::DownloadPlaying] {
                 let start = (content.y..content.bottom()).find_map(|y| {
                     (content.x..content.right())
                         .find(|&x| mouse.action_at(x, y) == Some(action))
@@ -2395,9 +2395,12 @@ fn footer_controls_keep_clear_side_and_bottom_margins() {
                 assert_ne!(buf[start].bg, buf[(start.0 - 1, start.1)].bg, "missing edge before {action:?}");
                 assert_ne!(buf[(right - 1, start.1)].bg, buf[(right, start.1)].bg, "missing edge after {action:?}");
                 if let Some(gap) = previous_right {
-                    assert_eq!(gap + 1, start.0);
-                    assert_eq!(mouse.action_at(gap, start.1), None);
-                    assert_eq!(buf[(gap, start.1)].symbol(), " ");
+                    let expected = if width >= 80 { 2 } else { 1 };
+                    assert_eq!(gap + expected, start.0);
+                    for x in gap..start.0 {
+                        assert_eq!(mouse.action_at(x, start.1), None);
+                        assert_eq!(buf[(x, start.1)].symbol(), " ");
+                    }
                 }
                 previous_right = Some(right);
             }
@@ -2406,6 +2409,12 @@ fn footer_controls_keep_clear_side_and_bottom_margins() {
             for label in ["Output", "Like", "Share", "Save"] {
                 assert!(labels.contains(label), "missing {label}: {labels}");
             }
+            let download = if (52..114).contains(&content.width) || content.width >= 148 {
+                "Download"
+            } else {
+                crate::terminal::navigation::current().nerd_or(crate::terminal::navigation::Icon::Download, "DL")
+            };
+            assert!(labels.contains(download), "{labels}");
             assert!(labels.ends_with("    "), "missing right gutter: {labels}");
             if width >= 80 {
                 let y = content.y + 1;

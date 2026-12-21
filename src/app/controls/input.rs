@@ -78,6 +78,7 @@ pub enum MouseAction {
     LikePlaying,
     SharePlaying,
     SavePlaying,
+    DownloadPlaying,
     OpenPlayerActions,
     ChoosePlaylist(usize),
     NewPlaylistForSong,
@@ -504,6 +505,7 @@ impl App {
             }
             MouseAction::LikePlaying => self.like_playing(),
             MouseAction::SharePlaying => self.share_playing(),
+            MouseAction::DownloadPlaying => self.download_playing(),
             MouseAction::SavePlaying => self.save_playing(),
             MouseAction::OpenPlayerActions => self.open_menu(MenuPage::PlayerActions),
             MouseAction::ShufflePlayback => self.shuffle_upcoming_queue(),
