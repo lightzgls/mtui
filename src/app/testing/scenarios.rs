@@ -339,6 +339,44 @@ fn the_queue_menu_honors_its_displayed_alt_arrow_move_shortcut() {
     assert!(driver.commands.try_recv().is_err());
 }
 
+#[test]
+fn home_card_streams_downloaded_song_and_offline_panels_fetch_on_demand() {
+    let (mut app, driver, requests) = fixture();
+    let song = track(0);
+    app.downloads.saved.insert(song.id.clone(), crate::source::local::Entry {
+        key: "local:fixture".into(), bytes: 1, path: Default::default(), managed: true,
+        track: song.clone(),
+    });
+    app.view = View::Home;
+    app.activate_card(song_card(0));
+    assert!(app.now.as_ref().unwrap().downloaded);
+    assert!(!app.now.as_ref().unwrap().from_disk);
+    assert!(requests.try_iter().any(|r| matches!(r, Request::Resolve { id, .. } if id == song.id)));
+
+    app.view = View::ListeningHistory;
+    app.listening_history.local = true;
+    app.apply_listening_history(Ok(vec![crate::source::listening::journal::Play::new(&song, Duration::ZERO)]));
+    app.play_history_track(0);
+    assert!(app.now.as_ref().unwrap().from_disk);
+    assert!(driver.commands.try_iter().any(|cmd|
+        matches!(cmd, Command::Play { url, .. } if url == "local:fixture")));
+    assert!(requests.try_iter().all(|r| !matches!(r, Request::Resolve { .. })));
+    app.now.as_mut().unwrap().tab = Tab::Related;
+    app.request_tab();
+    assert!(requests.try_iter().any(|r| matches!(r, Request::Watch { video_id } if video_id == song.id)));
+    app.apply_watch(&song.id, Ok(Watch {
+        queue: vec![track(99)], queue_title: "Online mix".into(), album_route: None,
+        artwork_url: None, lyrics_id: None, related_id: Some("related".into()), continuation: None,
+    }));
+    assert!(requests.try_iter().any(|r|
+        matches!(r, Request::Related { video_id, browse_id } if video_id == song.id && browse_id == "related")));
+    let now = app.now.as_mut().unwrap();
+    assert_eq!(now.queue[0].id, song.id);
+    now.tab = Tab::Comments;
+    app.request_tab();
+    assert!(requests.try_iter().any(|r| matches!(r, Request::Comments { video_id } if video_id == song.id)));
+}
+
 fn song_card(index: usize) -> Card {
     Card { title: format!("Song {index}"), subtitle: "Song • Artist".into(), art: None,
         duration: Some(Duration::from_secs(240)), artist_ref: None, additional_artists: Vec::new(),

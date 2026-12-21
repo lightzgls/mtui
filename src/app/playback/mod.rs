@@ -434,11 +434,15 @@ impl App {
     /// `auto` marks a play the queue started rather than the user; only those
     /// are allowed to step over a track that will not resolve.
     pub(super) fn play_track(&mut self, track: Track, auto: bool) {
-        self.start_track(track, auto, false);
+        self.start_track(track, auto, false, true);
+    }
+
+    pub(in crate::app) fn play_online_track(&mut self, track: Track, auto: bool) {
+        self.start_track(track, auto, false, false);
     }
 
 
-    fn start_track(&mut self, track: Track, auto: bool, bypass_cache: bool) {
+    fn start_track(&mut self, track: Track, auto: bool, bypass_cache: bool, prefer_disk: bool) {
         // Automatic queue advances can happen while a contextual menu is open.
         // Its actions belong to the track it was opened over, not its successor.
         self.close_page_actions();
@@ -451,7 +455,7 @@ impl App {
         // more. Left set, a recovery URL arriving for the song just left would
         // be applied to the one that replaced it.
         let downloaded = self.downloads.saved.get(&track.id);
-        let saved = downloaded;
+        let saved = downloaded.filter(|_| prefer_disk);
         let is_downloaded = downloaded.is_some();
         let disk_key = saved.map(|entry|entry.key.clone());
         let track = saved.map(|entry|entry.track.clone()).unwrap_or(track);
@@ -478,6 +482,7 @@ impl App {
         let repeat = self.now.as_ref().map_or(RepeatMode::Off, |now| now.repeat);
         let mut page = NowPlaying::new(&track);
         page.downloaded = is_downloaded;
+        page.online_queue = !prefer_disk;
         page.tab = tab;
         page.detail_tab = self.now.as_ref().map_or(Tab::UpNext, |now| now.detail_tab);
         page.repeat = repeat;
@@ -745,7 +750,7 @@ impl App {
         let Some(track) = self.playback.listening_track().cloned() else {
             return;
         };
-        self.start_track(track, false, true);
+        self.start_track(track, false, true, !self.now.as_ref().is_some_and(|n| n.online_queue));
     }
 
 
@@ -890,7 +895,11 @@ impl App {
             return;
         };
 
-        self.play_track(track, auto);
+        if self.now.as_ref().is_some_and(|now| now.online_queue) {
+            self.play_online_track(track, auto);
+        } else {
+            self.play_track(track, auto);
+        }
     }
 
 

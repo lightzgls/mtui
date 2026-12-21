@@ -131,6 +131,7 @@ impl<T> Panel<T> {
 pub struct NowPlaying {
     pub downloaded: bool,
     pub from_disk: bool,
+    pub(in crate::app) online_queue: bool,
     pub video_id: String,
     pub title: String,
     pub artist: String,
@@ -234,6 +235,7 @@ impl NowPlaying {
         Self {
             downloaded: false,
             from_disk: false,
+            online_queue: false,
             video_id: track.id.clone(),
             title: track.title.clone(),
             artist: track.uploader.clone(),

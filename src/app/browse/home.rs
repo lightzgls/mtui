@@ -289,7 +289,7 @@ impl App {
         let Some(track) = self.home_card().and_then(Card::track) else {
             return;
         };
-        self.play_track(track, false);
+        self.play_online_track(track, false);
     }
 
 
@@ -317,7 +317,7 @@ impl App {
         }
 
         let first = tracks[0].clone();
-        self.play_track(first, false);
+        self.play_online_track(first, false);
         self.queue_epoch = self.queue_epoch.wrapping_add(1);
         if let Some(now) = self.now.as_mut() {
             now.queue_title = title.clone();
@@ -336,7 +336,11 @@ impl App {
 
     pub(in crate::app) fn activate_card(&mut self, card: Card) {
         if let Some(track) = card.track() {
-            self.play_track(track, false);
+            if self.view == View::Home {
+                self.play_online_track(track, false);
+            } else {
+                self.play_track(track, false);
+            }
             return;
         }
 
