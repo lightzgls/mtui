@@ -255,7 +255,7 @@ short windows adapt to smaller complete cards. Navigation and footer controls
 have side margins, with a blank row below the footer actions.
 
 Open **Library** in the top bar, App Menu, or with `L`. Sign in with `M` to
-access **All, Playlists, Songs, Albums, Artists, and Subscriptions**. `1`–`6`
+access **All, Playlists, Songs, Albums, Artists, and Subscriptions**. **Offline** (`7`) works without signing in. `1`–`7`
 or `Tab` switches categories; narrow windows show the current category with
 previous/next buttons. **Liked Music** (`f`) opens your liked-song playlist.
 Songs show title, artist, album, and duration; other collections use compact
@@ -352,7 +352,7 @@ This queue ends after its last song. Back restores the artist and loaded list.
 MTUI follows the provider's continuation pages when opening a collection.
 An album or playlist with up to 200 playable songs stays on one page. Longer
 lists show 200 songs per page. Use the arrows beside the title or Page Up
-and Page Down to switch pages. Play and Shuffle address the whole
+and Page Down to switch pages. Play, Shuffle and Download address the whole
 collection. If loading is interrupted, press `r` to retry the incomplete list. A failed expansion
 keeps the original preview and offers **Retry more**.
 Related uses cover thumbnails with
@@ -637,10 +637,39 @@ result for this run.
 The report contains no raw log lines, account data, or listening history. If
 your terminal blocks clipboard access, the report is also shown on screen.
 
+**Downloads and offline music.** Click Download next to Save or press `Ctrl+D`
+for the playing track. For another song, select it and choose **Download
+selected song** from the `.` menu. Use **Download** in an album or playlist
+header to save the entire collection. Only download music you have permission
+to save. MTUI uses yt-dlp and processes one song at a time, skipping duplicate
+IDs and existing downloads. Keep the app open. **Cancel pending downloads**
+in the menu lets the current song finish.
+
+Choose M4A (original AAC), MP3 (320 kbps) or FLAC. Conversion from AAC to
+FLAC cannot restore lost audio detail. MP3 and FLAC require FFmpeg beside
+the executable, on PATH, or configured via `MTUI_FFMPEG`. Each song is a
+single file with title, artist, album, cover and lyrics when available.
+Timed lyrics use LRC timestamps inside the lyrics tag. MP3 also includes
+an ID3 SYLT frame. Other players vary in their support for embedded timing.
+
+Open **Library → Offline**, **Menu → Offline music** or run `mtui --local` to start on the local
+list. Background networking can still occur. Put MP3, FLAC, PCM WAV or AAC
+M4A files directly in `~/Music/MTUI` (Windows `%USERPROFILE%\Music\MTUI`).
+Set `MTUI_MUSIC_DIR` before launch to change the folder. Press `r` to rescan.
+Subfolders are skipped. Keep the video ID in MTUI filenames so the app can
+match offline plays to online history and use local audio when available.
+Personal files use the `Artist - Title` naming convention. Local plays stay
+out of YouTube history and Discord presence.
+
+Offline music shows storage usage. Click **Downloaded** on the player or
+open a downloaded song's menu to manage its file and **Remove download**.
+MTUI keeps verification records in its configuration directory. Only files
+matching a download record can be removed from the app.
+
 **Listening history.** Open **Library → History** or **Menu → Listening history** to see recorded
 plays grouped by local calendar day, newest first. Each row shows the cover
 when available, song, artist, time and listening duration. Click anywhere on
-the row or press Enter to play it in Now Playing. Back restores your position. Press `f` to filter by song, artist or album,
+the row or press Enter to play it in Now Playing. Back restores your position. In either list, press `f` to filter by song, artist or album,
 then Enter to keep the filter or Esc to cancel. Esc clears an applied filter.
 History totals follow the filter. This list reads MTUI's local
 journal and is available without signing in. Press `r` to refresh it.
