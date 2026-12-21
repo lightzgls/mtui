@@ -22,11 +22,15 @@ pub enum MenuPage {
     Help,
     PageActions,
     PlayerActions,
+    Format,
+    ManageDownload,
 }
 
 impl MenuPage {
     pub fn title(self) -> &'static str {
         match self {
+            Self::Format => "Download format",
+            Self::ManageDownload => "Manage download",
             Self::Root => "Menu",
             Self::Account => "Account",
             Self::Help => "Keyboard shortcuts",
@@ -138,6 +142,8 @@ impl MenuItem {
             ToggleCoverSize => Icon::Artwork,
             SharePlaying => Icon::Share,
             SavePlaying => Icon::Playlist,
+            Dismiss | RemoveDownload | CancelDownloads | RetryFailedDownloads | StartDownload(_) => return None,
+            DownloadPlaying | DownloadSelection => Icon::Download,
             FilterHistory => Icon::Search,
             OfflineMusic => Icon::Library,
             ChooseOutput => Icon::Output,
@@ -236,6 +242,13 @@ pub(in crate::app) enum MenuAction {
     LikePlaying,
     SharePlaying,
     SavePlaying,
+    DownloadPlaying,
+    Dismiss,
+    RemoveDownload,
+    StartDownload(crate::source::local::Format),
+    DownloadSelection,
+    CancelDownloads,
+    RetryFailedDownloads,
     FilterHistory,
     OfflineMusic,
     ChooseOutput,
@@ -244,6 +257,7 @@ pub(in crate::app) enum MenuAction {
 pub(in crate::app) fn menu_shortcut_matches(shortcut: &str, key: KeyEvent) -> bool {
     match shortcut {
         "Space" => is_bare_character(key, ' '),
+        "Ctrl+D" => is_ctrl_key(key, 'd'),
         "Ctrl+S" => is_ctrl_key(key, 's'),
         "Ctrl+C" => is_ctrl_key(key, 'c'),
         "Alt+Up" => key.code == KeyCode::Up && key.modifiers.contains(KeyModifiers::ALT),
@@ -326,6 +340,7 @@ pub(crate) fn keyboard_help_items() -> Vec<MenuItem> {
         MenuItem::help("Repeat off / all / one", "R", None),
         MenuItem::help("Player actions", "Ctrl+P", None),
         MenuItem::help("Like / share current song", "Ctrl+L / Ctrl+Y", None),
+        MenuItem::help("Download playing song", "Ctrl+D", None),
         MenuItem::help("Save song / audio output", "Ctrl+A / Ctrl+O", None),
         MenuItem::help("Lyrics: expand / restore", "e", None),
         MenuItem::help("Lyrics: pause / resume follow", "f", None),
@@ -386,7 +401,17 @@ impl App {
 
 
     pub(in crate::app) fn root_menu_items(&self) -> Vec<MenuItem> {
-        app_menu_items(self.now.is_some())
+        let mut items=app_menu_items(self.now.is_some());
+        if self.failed_download_count() > 0 {
+            items.push(MenuItem::action(
+                format!("Retry failed downloads ({})", self.failed_download_count()),
+                None, true, Some("Downloads"), MenuAction::RetryFailedDownloads,
+            ));
+        }
+        if self.download_count()>0{
+            items.push(MenuItem::action(format!("Cancel pending downloads ({})",self.download_count()),None,true,Some("Downloads"),MenuAction::CancelDownloads));
+        }
+        items
     }
 
 
@@ -518,6 +543,10 @@ impl App {
             View::Artist => self.artist_action_items(),
             View::Playing => self.playing_action_items(),
         };
+        if let Some(track) = self.download_selection() {
+            let label = if self.downloads.saved.contains_key(&track.id) { "Downloaded · Manage" } else { "Download selected song" };
+            items.push(MenuItem::action(label, None, true, None, MenuAction::DownloadSelection));
+        }
         if self.view != View::Home && self.selected_queue_track().is_some() {
             let ready = self.now.as_ref().is_some_and(|now| now.playing.is_some());
             let at = 1.min(items.len());
@@ -748,13 +777,17 @@ impl App {
     pub(in crate::app) fn open_menu(&mut self, page: MenuPage) {
         if !self.overlay.is_open() {
             let items = self.items_for_menu(page);
-            self.menu = Some(Menu::new(page, items));
+            let mut menu = Menu::new(page, items);
+            if matches!(page,MenuPage::Format|MenuPage::ManageDownload) { menu.selected = menu.items.iter().position(|item|item.enabled).unwrap_or(0); }
+            self.menu = Some(menu);
         }
     }
 
 
     pub(in crate::app) fn items_for_menu(&self, page: MenuPage) -> Vec<MenuItem> {
         match page {
+            MenuPage::Format => self.download_items(false),
+            MenuPage::ManageDownload => self.download_items(true),
             MenuPage::Root => self.root_menu_items(),
             MenuPage::Account => self.account_menu_items(),
             MenuPage::Help => self.help_menu_items(),
@@ -927,6 +960,17 @@ impl App {
             MenuAction::LikePlaying => self.like_playing(),
             MenuAction::SharePlaying => self.share_playing(),
             MenuAction::SavePlaying => self.save_playing(),
+            MenuAction::Dismiss => self.downloads.chosen = None,
+            MenuAction::RemoveDownload => self.remove_download(),
+            MenuAction::StartDownload(format) => self.start_download(format),
+            MenuAction::CancelDownloads => self.cancel_downloads(),
+            MenuAction::RetryFailedDownloads => self.retry_failed_downloads(),
+            MenuAction::DownloadPlaying => self.download_playing(),
+            MenuAction::DownloadSelection => {
+                if let Some(track) = self.download_selection() {
+                    self.download(track);
+                }
+            }
             MenuAction::OfflineMusic => self.open_music_list(true),
             MenuAction::FilterHistory => self.listening_history.begin_filter(),
             MenuAction::ChooseOutput => self.choose_output(),

@@ -167,6 +167,11 @@ impl App {
         }
 
         if self.mode == Mode::Browse {
+            if is_ctrl_key(key, 'd') {
+                self.menu = None;
+                self.download_playing();
+                return Ok(());
+            }
             let action = if is_ctrl_key(key, 'l') { Some(MouseAction::LikePlaying) }
                 else if is_ctrl_key(key, 'y') { Some(MouseAction::SharePlaying) }
                 else if is_ctrl_key(key, 'a') { Some(MouseAction::SavePlaying) }

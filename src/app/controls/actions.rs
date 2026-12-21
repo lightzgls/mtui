@@ -371,6 +371,9 @@ impl App {
                 MenuAction::SavePlaying,
             ),
             MenuItem::action(
+                if self.now.as_ref().is_some_and(|n| n.downloaded) { "Downloaded · Manage" } else { "Download playing song" }, Some("Ctrl+D"), self.now.as_ref().is_some_and(|n| !n.video_id.starts_with("local:")), None, MenuAction::DownloadPlaying,
+            ),
+            MenuItem::action(
                 "Shuffle upcoming",
                 Some("z"),
                 current,
@@ -510,7 +513,8 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
             .unwrap();
         assert_eq!(app.menu.as_ref().unwrap().page, MenuPage::PlayerActions);
-        assert_eq!(app.menu_items().len(), 6);
+        assert_eq!(app.menu_items().len(), 7);
+        assert!(app.menu_items().iter().any(|item| matches!(item.action, Some(MenuAction::DownloadPlaying))));
         app.menu = None;
         app.handle_mouse_action(MouseAction::SharePlaying).unwrap();
         assert!(
