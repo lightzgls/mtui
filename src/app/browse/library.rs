@@ -142,7 +142,55 @@ impl State {
     }
 }
 
+pub(crate) const OFFLINE_TAB: usize = Category::ALL.len();
+
 impl App {
+    pub(crate) fn offline_tab(&self) -> bool {
+        self.view == View::ListeningHistory && self.listening_history.local
+    }
+
+    pub(crate) fn library_tab(&self) -> usize {
+        if self.offline_tab() { OFFLINE_TAB } else { self.library.category.index() }
+    }
+
+    pub(in crate::app) fn select_library_tab(&mut self, index: usize) {
+        if index == OFFLINE_TAB {
+            if self.view == View::Library {
+                self.open_music_list(true);
+            }
+            return;
+        }
+        let Some(&category) = Category::ALL.get(index) else { return };
+        if self.offline_tab() {
+            if matches!(self.history.last(), Some(HistoryEntry::Library { .. })) {
+                self.history.pop();
+                self.view = View::Library;
+                self.status.clear();
+                if self.library.category == category && !self.library.collection().loaded {
+                    self.request_library(false);
+                }
+            } else {
+                self.library.category = category;
+                self.open_library();
+            }
+        }
+        if self.view == View::Library {
+            self.change_library_category(category);
+        }
+    }
+
+    pub(super) fn library_tab_key(&mut self, key: KeyCode) -> bool {
+        let count = OFFLINE_TAB + 1;
+        let index = match key {
+            KeyCode::Char(c @ '1'..='7') => (c as u8 - b'1') as usize,
+            KeyCode::Tab => (self.library_tab() + 1) % count,
+            KeyCode::BackTab => (self.library_tab() + count - 1) % count,
+            _ => return false,
+        };
+        self.select_library_tab(index);
+        true
+    }
+
     pub(in crate::app) fn open_library(&mut self) {
         self.cancel_page_request();
         self.menu = None;
@@ -441,17 +489,7 @@ impl App {
             return Ok(());
         }
         match key.code {
-            KeyCode::Char('1'..='6') => {
-                if let KeyCode::Char(key) = key.code {
-                    self.change_library_category(Category::ALL[(key as u8 - b'1') as usize]);
-                }
-            }
-            KeyCode::Tab | KeyCode::BackTab => {
-                let delta = if key.code == KeyCode::BackTab { 5 } else { 1 };
-                self.change_library_category(
-                    Category::ALL[(self.library.category.index() + delta) % 6],
-                );
-            }
+            code if self.library_tab_key(code) => {}
             KeyCode::Enter => self.open_library_item(before),
             KeyCode::Char('o') => self.cycle_library_sort(),
             KeyCode::Char('r') => self.refresh_library(),
@@ -763,6 +801,34 @@ mod tests {
         app.open_liked_music();
         assert_eq!(app.view, View::Library);
         assert!(app.status.contains("Sign in"));
+    }
+
+    #[test]
+    fn offline_tab_is_available_without_sign_in_and_wraps_in_both_directions() {
+        let (mut app, _driver, requests) = fixture();
+        app.library.connected = false;
+        for width in [52, 120] {
+            let mut terminal = ratatui::Terminal::new(
+                ratatui::backend::TestBackend::new(width, 25),
+            ).unwrap();
+            let mut mouse = crate::ui::MouseMap::default();
+            terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
+            let action = MouseAction::LibraryTab(OFFLINE_TAB);
+            assert!((0..25).any(|y| (0..width).any(|x| mouse.action_at(x, y) == Some(action))));
+            app.handle_mouse_action(action).unwrap();
+            assert!(app.offline_tab());
+            terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
+            assert!((0..25).any(|y| (0..width).any(|x| mouse.action_at(x, y) == Some(MouseAction::LibraryTab(0)))));
+            app.handle_listening_history_key(KeyEvent::from(KeyCode::Tab)).unwrap();
+            assert_eq!(app.view, View::Library);
+            assert_eq!(app.library.category, Category::All);
+            assert!(app.history.is_empty());
+        }
+        app.handle_library_key(KeyEvent::from(KeyCode::Char('7'))).unwrap();
+        assert!(app.offline_tab());
+        app.handle_listening_history_key(KeyEvent::from(KeyCode::BackTab)).unwrap();
+        assert_eq!(app.library.category, Category::Subscriptions);
+        assert!(requests.try_iter().next().is_none());
     }
 
     #[test]

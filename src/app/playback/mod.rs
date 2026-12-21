@@ -204,6 +204,10 @@ impl App {
             return;
         };
         if track.id != id { return; }
+        if id.starts_with("local:") || self.now.as_ref().is_some_and(|n|n.from_disk) {
+            let _ = self.player.send(Command::ResumeFailed { why: "Local audio ended unexpectedly".into() });
+            return;
+        }
         let title = track.label();
 
         self.status = "Reconnecting audio…".into();
@@ -446,7 +450,12 @@ impl App {
         // Whatever the previous track was waiting on, it is not waiting any
         // more. Left set, a recovery URL arriving for the song just left would
         // be applied to the one that replaced it.
-        let report_scope = crate::runtime::config::Cookies::active_report_scope();
+        let downloaded = self.downloads.saved.get(&track.id);
+        let saved = downloaded;
+        let is_downloaded = downloaded.is_some();
+        let disk_key = saved.map(|entry|entry.key.clone());
+        let track = saved.map(|entry|entry.track.clone()).unwrap_or(track);
+        let report_scope = if disk_key.is_some() || track.id.starts_with("local:") { None } else { crate::runtime::config::Cookies::active_report_scope() };
         self.playback.begin_track(&track, auto, report_scope);
         self.status = "Loading audio…".into();
 
@@ -468,6 +477,7 @@ impl App {
         let tab = self.now.as_ref().map_or(Tab::UpNext, |now| now.tab);
         let repeat = self.now.as_ref().map_or(RepeatMode::Off, |now| now.repeat);
         let mut page = NowPlaying::new(&track);
+        page.downloaded = is_downloaded;
         page.tab = tab;
         page.detail_tab = self.now.as_ref().map_or(Tab::UpNext, |now| now.detail_tab);
         page.repeat = repeat;
@@ -504,6 +514,37 @@ impl App {
             if page.repeat != RepeatMode::All {
                 page.trim();
             }
+        }
+        if disk_key.is_some() || track.id.starts_with("local:") {
+            page.from_disk = true;
+            if track.id.starts_with("local:") {
+                page.related = Panel::Empty("Related tracks are unavailable for local files".into());
+                page.comments = Panel::Empty("Comments are unavailable for local files".into());
+            }
+            page.lyrics = Panel::Empty("No offline lyrics".into());
+            self.cover_id = None;
+            self.cover = None;
+            self.invalidate_artwork(super::ImageSource::Playing);
+            if disk_key.is_some() {
+                page.lyrics = Panel::Loading;
+                self.load_saved_media(track.id.clone());
+            }
+            if page.playing.is_none() {
+                page.queue = vec![track.clone()];
+                page.playing = Some(0);
+                page.finite_queue = true;
+                page.queue_title = "Offline music".into();
+            }
+            self.now = Some(page);
+            self.playback.accept_resolved(&track.id);
+            self.playback.resolved();
+            self.status.clear();
+            let _ = self.player.send(Command::Play {
+                title: track.label(), id: track.id.clone(), url: disk_key.unwrap_or(track.id),
+                format: mtui_resolver::AudioFormat { itag: None },
+            });
+            self.request_tab();
+            return;
         }
         self.now = Some(page);
 
@@ -566,6 +607,7 @@ impl App {
         let Some(now) = self.now.as_mut() else {
             return;
         };
+        if now.video_id.starts_with("local:") || (tab == Tab::Lyrics && now.from_disk) { return; }
         let video_id = now.video_id.clone();
 
         let request = match tab {
@@ -597,6 +639,10 @@ impl App {
                         browse_id,
                     }
                 }
+                None if now.from_disk && !now.watched => {
+                    now.related = Panel::Loading;
+                    Request::Watch { video_id }
+                }
                 None => return,
             },
             Tab::Comments if now.comments.is_idle() => {
@@ -608,7 +654,14 @@ impl App {
         };
 
         if self.source.send(request).is_err() {
-            self.status = "source worker is not running".to_string();
+            let message = "Source worker is not running";
+            match tab {
+                Tab::Related => now.related = Panel::Empty(message.into()),
+                Tab::Comments => now.comments = Panel::Empty(message.into()),
+                Tab::Lyrics => now.lyrics = Panel::Empty(message.into()),
+                Tab::UpNext => {}
+            }
+            self.status = message.into();
         }
     }
 

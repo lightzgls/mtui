@@ -38,6 +38,10 @@ pub(super) fn render_list(frame: &mut Frame, app: &mut App, area: Rect, mouse: &
     if area.is_empty() {
         return;
     }
+    if app.offline_tab() {
+        super::browse::render_offline(frame, app, area, mouse);
+        return;
+    }
     let accent = ambient(app);
     let loading = app.page_loading();
     let use_images = app.protocol_images() && !app.overlay.is_open() && app.menu().is_none();
@@ -207,7 +211,11 @@ pub(super) fn render_list(frame: &mut Frame, app: &mut App, area: Rect, mouse: &
         );
         frame.render_widget(
             Paragraph::new(truncate(
-                &play.artist,
+                &if app.art.downloaded.contains(&play.id) {
+                    format!("Downloaded · {}", play.artist)
+                } else {
+                    play.artist.clone()
+                },
                 width as usize,
             ))
             .style(muted),

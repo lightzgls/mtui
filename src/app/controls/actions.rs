@@ -42,6 +42,9 @@ impl App {
     }
 
     pub(in crate::app) fn request_rating(&mut self) {
+        if self.now.as_ref().is_some_and(|n| n.video_id.starts_with("local:")) {
+            return;
+        }
         if config::Cookies::available().ok().flatten().is_none() {
             return;
         }
@@ -55,6 +58,10 @@ impl App {
     }
 
     pub(in crate::app) fn like_playing(&mut self) {
+        if self.now.as_ref().is_some_and(|n| n.video_id.starts_with("local:")) {
+            self.status = "Unavailable for local files".into();
+            return;
+        }
         if config::Cookies::available().ok().flatten().is_none() {
             self.overlay = Overlay::Message {
                 body: "Sign in from Menu → Account to like songs.".into(),
@@ -136,6 +143,10 @@ impl App {
     }
 
     pub(in crate::app) fn share_playing(&mut self) {
+        if self.now.as_ref().is_some_and(|n| n.video_id.starts_with("local:")) {
+            self.status = "Unavailable for local files".into();
+            return;
+        }
         if let Some(now) = &self.now {
             let query = form_urlencoded::Serializer::new(String::new())
                 .append_pair("v", &now.video_id)
@@ -158,6 +169,10 @@ impl App {
     }
 
     pub(in crate::app) fn save_playing(&mut self) {
+        if self.now.as_ref().is_some_and(|n| n.video_id.starts_with("local:")) {
+            self.status = "Unavailable for local files".into();
+            return;
+        }
         if config::Cookies::available().ok().flatten().is_none() {
             self.overlay = Overlay::Message {
                 body: "Sign in from Menu → Account to save songs.".into(),
@@ -323,6 +338,7 @@ impl App {
 
     pub(in crate::app) fn player_action_items(&self) -> Vec<MenuItem> {
         let current = self.now.is_some();
+        let online = self.now.as_ref().is_some_and(|n| !n.video_id.starts_with("local:"));
         let pending = self.now.as_ref().is_some_and(|now| now.like_pending);
         let liked = self.now.as_ref().is_some_and(|now| now.liked == Some(true));
         let signed = config::Cookies::available().ok().flatten().is_some();
@@ -336,21 +352,21 @@ impl App {
                     "Like"
                 },
                 Some("l"),
-                current && signed && !pending,
+                online && signed && !pending,
                 None,
                 MenuAction::LikePlaying,
             ),
             MenuItem::action(
                 "Share / Copy link",
                 Some("s"),
-                current,
+                online,
                 None,
                 MenuAction::SharePlaying,
             ),
             MenuItem::action(
                 "Save to playlist",
                 Some("a"),
-                current && signed && self.pending_save.is_none(),
+                online && signed && self.pending_save.is_none(),
                 None,
                 MenuAction::SavePlaying,
             ),

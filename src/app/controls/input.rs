@@ -27,7 +27,7 @@ pub enum ArtistCreditSource {
 pub enum MouseAction {
     GoHome,
     OpenLibrary,
-    LibraryCategory(crate::source::catalog::library::browse::Category),
+    LibraryTab(usize),
     OpenLibraryItem(usize),
     SelectLibraryItem(usize),
     PageLibrary { offset: usize, visible: usize },
@@ -38,6 +38,8 @@ pub enum MouseAction {
     LibrarySignIn,
     NewLibraryPlaylist,
     OpenListeningHistory,
+    FilterOfflineMusic,
+    RefreshOfflineMusic,
     PlayHistoryTrack(usize),
     SelectHistoryTrack(usize),
     OpenPlayer,
@@ -296,7 +298,7 @@ impl App {
             MouseAction::PlayArtistSongs if self.view == View::Artist => self.more_artist_songs(true),
             MouseAction::GoHome => self.go_home(),
             MouseAction::OpenLibrary => self.open_library(),
-            MouseAction::LibraryCategory(category) if self.view == View::Library => self.change_library_category(category),
+            MouseAction::LibraryTab(index) => self.select_library_tab(index),
             MouseAction::OpenLibraryItem(index) if self.view == View::Library => self.open_library_item(index),
             MouseAction::SelectLibraryItem(index) if self.view == View::Library => {
                 if index < self.library.collection().items.len() {
@@ -316,6 +318,8 @@ impl App {
             MouseAction::LibrarySignIn if self.view == View::Library => self.begin_music_sign_in(false),
             MouseAction::NewLibraryPlaylist if self.view == View::Library && self.library.connected => self.new_playlist(None),
             MouseAction::OpenListeningHistory => self.open_listening_history(),
+            MouseAction::FilterOfflineMusic if self.offline_tab() => self.listening_history.begin_filter(),
+            MouseAction::RefreshOfflineMusic if self.offline_tab() => self.refresh_listening_history(),
             MouseAction::PlayHistoryTrack(index) if self.view == View::ListeningHistory => self.play_history_track(index),
             MouseAction::SelectHistoryTrack(index) if self.view == View::ListeningHistory => {
                 if index < self.listening_history.rows.len() { self.listening_history.selected = index; }

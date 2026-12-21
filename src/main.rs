@@ -146,13 +146,18 @@ fn start(instance: &instance::Instance) -> Result<()> {
 }
 
 fn run(settings: config::Settings, mut tray: Option<Tray>, instance: &instance::Instance) -> Result<()> {
-    // Fail before touching the terminal, so a missing dependency prints a plain
-    // message instead of appearing as a blank alternate screen. On a first run
-    // this is also where yt-dlp gets fetched, which prints progress -- another
-    // reason it has to happen before the alternate screen is up.
-    let yt = source::youtube::bootstrap::locate().context("yt-dlp is required but could not be obtained")?;
-    let yt = source::youtube::bootstrap::with_js_runtime(yt)
-        .context("the optional JavaScript runtime could not be prepared")?;
+    // Offline files remain playable even when the optional online tools
+    // cannot be provisioned on this machine.
+    let yt = if app::start_local() {
+        source::youtube::YouTube::default()
+    } else {
+        source::youtube::bootstrap::locate()
+            .and_then(source::youtube::bootstrap::with_js_runtime)
+            .unwrap_or_else(|error| {
+                diagnostics::warn("source", &format!("Online tools unavailable: {error}"));
+                source::youtube::YouTube::default()
+            })
+    };
 
     // Each foreground window probes its own host before entering the alternate
     // screen, including a newly created window after returning from the tray.

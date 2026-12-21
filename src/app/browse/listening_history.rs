@@ -128,6 +128,10 @@ impl App {
         if self.page_loading() {
             return;
         }
+        if self.listening_history.local {
+            self.scan_music();
+            return;
+        }
         self.listening_history.error = None;
         let request_id = self.begin_page_request(PageRequestKind::ListeningHistory);
         if self
@@ -145,7 +149,19 @@ impl App {
             return;
         }
         match plays {
-            Ok(plays) => {
+            Ok(mut plays) => {
+                if !self.listening_history.local {
+                    let aliases: std::collections::HashMap<_,_> = self.downloads.saved.values()
+                        .map(|entry| (entry.key.as_str(), &entry.track)).collect();
+                    for play in &mut plays {
+                        if let Some(track) = aliases.get(play.id.as_str()) {
+                            play.id.clone_from(&track.id);
+                            play.title.clone_from(&track.title);
+                            play.artist.clone_from(&track.uploader);
+                            play.album.clone_from(&track.album);
+                        }
+                    }
+                }
                 let h = &mut self.listening_history;
                 let previous = h.rows.get(h.selected).map(|p| (p.id.clone(), p.at));
                 h.error = None;
@@ -170,11 +186,27 @@ impl App {
         if let Some(track) = self.listening_history.track(index) {
             self.listening_history.selected = index;
             self.play_track(track, false);
-            self.open_player();
+            if self.listening_history.local
+                && let Some(now) = self.now.as_mut()
+            {
+                now.queue = (0..self.listening_history.rows.len())
+                    .filter_map(|i| self.listening_history.track(i))
+                    .collect();
+                now.queue_offset = 0;
+                now.playing = Some(index);
+                now.cursor[super::super::playback::now_playing::Tab::UpNext.index()] = index;
+                now.finite_queue = true;
+                now.queue_title = "Offline music".into();
+            } else if !self.listening_history.local {
+                self.open_player();
+            }
         }
     }
 
     pub(in crate::app) fn handle_listening_history_key(&mut self, key: KeyEvent) -> Result<()> {
+        if self.offline_tab() && !self.listening_history.editing && self.library_tab_key(key.code) {
+            return Ok(());
+        }
         let history = &mut self.listening_history;
         let delta = match key.code {
             KeyCode::Down | KeyCode::Char('j') => 1,
@@ -244,6 +276,30 @@ mod tests {
         h.selected = 1;
         app.apply_listening_history(Ok(vec![plays("X", 4), plays("X", 3), plays("X", 1)]));
         assert_eq!(app.listening_history.selected, 2);
+    }
+
+    #[test]
+    fn local_queue_advances_without_online_requests() {
+        let (mut app, _driver, requests) = crate::app::testing::scenarios::fixture();
+        app.view = View::ListeningHistory;
+        app.listening_history.local = true;
+        app.apply_listening_history(Ok(["local:one", "local:two"]
+            .map(|id| Play {
+                id: id.into(),
+                at: 0,
+                title: id.into(),
+                artist: String::new(),
+                album: None,
+                listened: 0,
+                duration: None,
+            })
+            .into()));
+        app.play_history_track(0);
+        app.advance(1, true);
+        let now = app.now.as_ref().unwrap();
+        assert_eq!(now.video_id, "local:two");
+        assert!(now.finite_queue);
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::app::browse::library::OFFLINE_TAB;
 use crate::app::{App, ArtistCreditSource, CardShape, MouseAction};
 use crate::source::catalog::library::browse::Category;
 use crate::terminal::navigation::{Icon, current as symbols};
@@ -43,7 +44,7 @@ fn button(
             .bg(shell::SURFACE)
     };
     let key = match action {
-        MouseAction::LibraryCategory(category) if !matches!(label.trim(), "<" | ">") => Some((category.index() + 1).to_string()),
+        MouseAction::LibraryTab(index) if !matches!(label.trim(), "<" | ">") => Some((index + 1).to_string()),
         MouseAction::OpenLikedMusic => Some("f".into()),
         MouseAction::LibrarySort => Some("o".into()),
         MouseAction::RefreshLibrary => Some("r".into()),
@@ -87,66 +88,54 @@ fn categories(
     frame: &mut Frame,
     mouse: &mut MouseMap,
     area: Rect,
-    selected: Category,
+    selected: usize,
     accent: Color,
 ) {
     if area.is_empty() {
         return;
     }
-    if area.width >= 72 {
+    let name = |index: usize| Category::ALL.get(index).map_or("Offline", |c| c.label());
+    let count = OFFLINE_TAB + 1;
+    let plain_width = (0..count).map(|i| display_width(name(i)) + 2).sum::<usize>() + count - 1;
+    let budget = usize::from(area.width);
+    let hints = mouse.show_key_hints() && budget >= plain_width + count * 2;
+    let icons = symbols().nerd_enabled() && budget >= plain_width + count * (if hints { 4 } else { 2 });
+    if budget >= plain_width {
         let mut x = area.x;
-        for (index, category) in Category::ALL.into_iter().enumerate() {
-            let label = if area.width >= 84 {
-                format!(" {} ", symbols().nerd_label(category_icon(category), category.label()))
+        for i in 0..count {
+            let label = if icons {
+                let icon = Category::ALL.get(i).copied().map_or(Icon::Download, category_icon);
+                format!(" {} ", symbols().nerd_label(icon, name(i)))
             } else {
-                format!(" {} ", category.label())
+                format!(" {} ", name(i))
             };
-            let key = (index + 1).to_string();
-            let width = mouse.hinted_label(&label, Some(&key), area.width).width() as u16;
-            button(
-                frame,
-                mouse,
-                Rect::new(x, area.y, width, 1),
-                &label,
-                category == selected,
-                true,
-                MouseAction::LibraryCategory(category),
-                accent,
-            );
+            let width = display_width(&label) as u16 + if hints { 2 } else { 0 };
+            button(frame, mouse, Rect::new(x, area.y, width, 1), &label,
+                i == selected, true, MouseAction::LibraryTab(i), accent);
             x += width + 1;
         }
-    } else {
-        let key = (selected.index() + 1).to_string();
-        let width = area.width.saturating_sub(8);
-        frame.render_widget(
-            Paragraph::new(button_style(mouse.hinted_label(selected.label(), Some(&key), width), highlight(accent))).style(highlight(accent))
-            .alignment(ratatui::layout::Alignment::Center),
-            Rect::new(area.x + area.width.min(4), area.y, width, 1),
-        );
-        let previous = Category::ALL[(selected.index() + 5) % 6];
-        let next = Category::ALL[(selected.index() + 1) % 6];
-        button(
-            frame,
-            mouse,
-            Rect::new(area.x, area.y, area.width.min(3), 1),
-            " < ",
-            false,
-            true,
-            MouseAction::LibraryCategory(previous),
-            accent,
-        );
-        if area.width >= 7 {
-            button(
-                frame,
-                mouse,
-                Rect::new(area.right() - 3, area.y, 3, 1),
-                " > ",
-                false,
-                true,
-                MouseAction::LibraryCategory(next),
-                accent,
-            );
-        }
+        return;
+    }
+
+    let mut strip = area;
+    if selected != OFFLINE_TAB && area.width >= 34 {
+        let width = if mouse.show_key_hints() { 11 } else { 9 };
+        button(frame, mouse, Rect::new(area.right() - width, area.y, width, 1),
+            " Offline ", false, true, MouseAction::LibraryTab(OFFLINE_TAB), accent);
+        strip.width -= width + 1;
+    }
+    let width = strip.width.saturating_sub(8);
+    let key = (selected + 1).to_string();
+    frame.render_widget(
+        Paragraph::new(button_style(mouse.hinted_label(name(selected), Some(&key), width), highlight(accent)))
+            .style(highlight(accent)).alignment(ratatui::layout::Alignment::Center),
+        Rect::new(strip.x + strip.width.min(4), strip.y, width, 1),
+    );
+    button(frame, mouse, Rect::new(strip.x, strip.y, strip.width.min(3), 1),
+        " < ", false, true, MouseAction::LibraryTab((selected + count - 1) % count), accent);
+    if strip.width >= 7 {
+        button(frame, mouse, Rect::new(strip.right() - 3, strip.y, 3, 1),
+            " > ", false, true, MouseAction::LibraryTab((selected + 1) % count), accent);
     }
 }
 
@@ -173,7 +162,7 @@ pub(in crate::ui) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse:
         "Not signed in"
     };
     let new_button = format!(" {} ", symbols().nerd_label(Icon::Plus, "New playlist"));
-    let new_width = if app.library.connected && inner.width >= 29 {
+    let new_width = if !app.offline_tab() && app.library.connected && inner.width >= 29 {
         mouse.hinted_label(&new_button, Some("N"), inner.width).width() as u16
     } else { 0 };
     let history_button = format!(" {} ", symbols().nerd_label(Icon::History, "History"));
@@ -212,10 +201,15 @@ pub(in crate::ui) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse:
         frame,
         mouse,
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
-        app.library.category,
+        app.library_tab(),
         accent,
     );
     if inner.height < 3 {
+        return;
+    }
+    if app.offline_tab() {
+        let list = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
+        super::listening_history::render_list(frame, app, list, mouse);
         return;
     }
     let tools = Rect::new(inner.x, inner.y + 2, inner.width, 1);

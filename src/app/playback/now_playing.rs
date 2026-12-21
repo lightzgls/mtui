@@ -129,6 +129,8 @@ impl<T> Panel<T> {
 /// replaces it in one move: every panel here belongs to one video id, and a
 /// half-replaced page would show one track's lyrics under another's title.
 pub struct NowPlaying {
+    pub downloaded: bool,
+    pub from_disk: bool,
     pub video_id: String,
     pub title: String,
     pub artist: String,
@@ -230,6 +232,8 @@ pub struct NowPlaying {
 impl NowPlaying {
     pub fn new(track: &Track) -> Self {
         Self {
+            downloaded: false,
+            from_disk: false,
             video_id: track.id.clone(),
             title: track.title.clone(),
             artist: track.uploader.clone(),

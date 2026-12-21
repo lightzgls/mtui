@@ -40,6 +40,7 @@ impl App {
     /// status bar draws from makes that class of bug unrepresentable.
     pub(super) fn activity(&self) -> Option<Activity> {
         let now = self.now.as_ref()?;
+        if now.from_disk || now.video_id.starts_with("local:") { return None; }
         let snap = self.snapshot();
         // Idle is a track that ended or was stopped, and there is nothing to
         // say about either. `now` outlives it by a frame or two while the queue

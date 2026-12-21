@@ -171,6 +171,7 @@ impl App {
     pub fn list_title(&self) -> String {
         match (self.view, &self.browsing) {
             (View::Library, _) => " library ".into(),
+            (View::ListeningHistory, _) if self.listening_history.local => " offline music ".into(),
             (View::ListeningHistory, _) => " listening history ".into(),
             (View::Home, _) => " home ".to_string(),
             (View::Playing, _) => " now playing ".to_string(),
@@ -261,6 +262,7 @@ impl App {
             HistoryEntry::ListeningHistory(state) => {
                 self.listening_history = state;
                 self.view = View::ListeningHistory;
+                if self.listening_history.local { self.scan_music(); }
                 self.status.clear();
             }
             HistoryEntry::Home { status } => {

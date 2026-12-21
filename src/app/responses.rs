@@ -33,7 +33,7 @@ impl App {
     /// so a cover and a resolve can land in the same frame and handling only
     /// the first would leave the other a frame stale.
     pub fn poll_source(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_downloads();
         self.poll_update();
         if self.volume_save.is_some_and(|(at, _)| at.elapsed() >= Duration::from_millis(250)) {
             self.flush_volume();
@@ -192,7 +192,7 @@ impl App {
             Response::Watch { video_id, watch } => self.apply_watch(&video_id, *watch),
             Response::MoreQueue { epoch, page } => self.apply_more_queue(epoch, page),
             Response::Lyrics { video_id, lyrics } => {
-                if let Some(now) = self.for_track(&video_id) {
+                if let Some(now) = self.for_track(&video_id).filter(|n| !n.from_disk) {
                     // A transient miss must neither erase words already on
                     // screen nor downgrade timings that have already arrived.
                     let already_synced = matches!(&now.lyrics, Panel::Ready(lyrics) if !lyrics.timed.is_empty());
@@ -275,6 +275,22 @@ impl App {
         let Some(now) = self.for_track(video_id) else {
             return;
         };
+        if now.from_disk {
+            now.watched = true;
+            now.related = match watch {
+                Ok(watch) => {
+                    now.related_id = watch.related_id;
+                    if now.related_id.is_some() {
+                        Panel::Idle
+                    } else {
+                        Panel::Empty("No related tracks are available".into())
+                    }
+                }
+                Err(error) => Panel::Empty(error),
+            };
+            self.request_tab();
+            return;
+        }
         // Set whether or not it succeeded: this is the round trip the Lyrics
         // tab waits on, and what it does next depends only on there having
         // been one.

@@ -107,6 +107,86 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
     app.want_art(wanted);
 }
 
+pub(super) fn render_offline(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut MouseMap) {
+    let layout = regions(area, true, !app.listening_history.rows.is_empty());
+    let (cover, text) = collection_header_regions(layout.header, app.graphics);
+    if text.is_empty() {
+        return;
+    }
+    let visible = usize::from(layout.list.height / layout.row_height);
+    app.listening_history.viewport(visible);
+    let history = &app.listening_history;
+    let current = history.track(history.selected);
+    let tracks: Vec<_> = (history.offset..(history.offset + visible).min(history.rows.len()))
+        .filter_map(|index| Some((index, history.track(index)?)))
+        .collect();
+    let filtered = history.editing || !history.query.is_empty();
+    let detail = if filtered {
+        format!("Filter · {}{}", history.query, if history.editing { "▏" } else { "" })
+    } else {
+        format!("{} songs · {:.1} MB downloaded", history.rows.len(), app.download_size() as f64 / 1e6)
+    };
+    let lines = vec![
+        Line::styled("Offline music", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+        Line::styled(detail, Style::default().fg(Color::Gray)),
+    ];
+    frame.render_widget(Paragraph::new(lines), text);
+    if text.height >= 4 {
+        let mut x = text.x;
+        let buttons = [
+            (" Play ", current.as_ref().map(|_| MouseAction::PlayHistoryTrack(0))),
+            (" Filter ", Some(MouseAction::FilterOfflineMusic)),
+            (" Refresh ", Some(MouseAction::RefreshOfflineMusic)),
+        ];
+        for (label, action) in buttons {
+            let Some(action) = action else { continue };
+            let width = display_width(label) as u16;
+            if width > text.right().saturating_sub(x) { break; }
+            let button = Rect::new(x, text.bottom() - 2, width, 1);
+            frame.render_widget(Paragraph::new(label)
+                .style(Style::default().fg(Color::White).bg(shell::BUTTON_SURFACE)), button);
+            mouse.targets.push(MouseTarget::Area(button, action));
+            x += width + 1;
+        }
+    }
+    let empty = if let Some(error) = history.error.as_deref() {
+        Some(error)
+    } else if history.rows.is_empty() {
+        Some(if app.scanning_music() {
+            "Scanning offline music…"
+        } else if filtered {
+            "No matches. Esc clears the filter."
+        } else {
+            "Put MP3, FLAC, WAV or M4A files in Music/MTUI and press r to refresh."
+        })
+    } else { None };
+    if let Some(message) = empty {
+        frame.render_widget(Paragraph::new(message).wrap(ratatui::widgets::Wrap { trim: true }), layout.list);
+        return;
+    }
+
+    let images = app.protocol_images() && !app.overlay.is_open() && app.menu().is_none();
+    let mut tiles = Tiles {
+        shape: CardShape::Tile, art: &app.art, wanted: &mut Vec::new(),
+        images: images.then_some((&mut app.images, app.graphics)),
+    };
+    let mut wanted = Vec::new();
+    if let Some(track) = current && !cover.is_empty() {
+        artwork(frame, cover, &track.id, None, &mut tiles);
+        wanted.push(track.id);
+    }
+    for (slot, (index, track)) in tracks.iter().enumerate() {
+        let row = Rect::new(layout.list.x, layout.list.y + slot as u16 * layout.row_height,
+            layout.list.width, layout.row_height);
+        song_row(frame, row, track, *index, *index == history.selected, &mut tiles, app.graphics);
+        mouse.targets.push(MouseTarget::Area(row, MouseAction::PlayHistoryTrack(*index)));
+        if row.height >= 2 && row.width >= 40 {
+            wanted.push(track.id.clone());
+        }
+    }
+    app.want_offline_covers(wanted);
+}
+
 fn draw(
     frame: &mut Frame,
     layout: Regions,
@@ -215,7 +295,7 @@ pub(super) fn song_row(
     let colour = tiles.art.get(&track.id).map_or(Color::Gray, |art| {
         Color::Rgb(art.accent.0, art.accent.1, art.accent.2)
     });
-    let number = if selected {
+    let number = if tiles.art.downloaded.contains(&track.id) { symbols().nerd_or(Icon::Download, "DL").to_owned() } else if selected {
         ">".to_owned()
     } else {
         (index + 1).to_string()
@@ -291,6 +371,20 @@ pub(super) fn song_row(
         }).collect()
 }
 
+fn collection_header_regions(area: Rect, graphics: Graphics) -> (Rect, Rect) {
+    let art_rows = area.height.saturating_sub(1).min(7);
+    let art_cols = if area.width >= 56 && art_rows >= 4 {
+        square_cols(art_rows, graphics).min(area.width / 3)
+    } else {
+        0
+    };
+    let left = art_cols + if art_cols > 0 { 2 } else { 0 };
+    (
+        Rect::new(area.x, area.y, art_cols, art_rows),
+        Rect::new(area.x + left, area.y, area.width - left, area.height),
+    )
+}
+
 fn collection_header(
     frame: &mut Frame,
     area: Rect,
@@ -303,28 +397,10 @@ fn collection_header(
     if area.height == 0 {
         return;
     }
-    let art_rows = area.height.saturating_sub(1).min(7);
-    let art_cols = if area.width >= 56 && art_rows >= 4 {
-        square_cols(art_rows, graphics).min(area.width / 3)
-    } else {
-        0
-    };
-    if art_cols > 0 {
-        artwork(
-            frame,
-            Rect::new(area.x, area.y, art_cols, art_rows),
-            page.art_key,
-            details.art.clone(),
-            tiles,
-        );
+    let (cover, text) = collection_header_regions(area, graphics);
+    if !cover.is_empty() {
+        artwork(frame, cover, page.art_key, details.art.clone(), tiles);
     }
-    let left = art_cols + if art_cols > 0 { 2 } else { 0 };
-    let text = Rect::new(
-        area.x + left,
-        area.y,
-        area.width.saturating_sub(left),
-        area.height,
-    );
     let title = if details.title.is_empty() {
         page.title
     } else {

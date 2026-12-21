@@ -138,6 +138,8 @@ impl MenuItem {
             ToggleCoverSize => Icon::Artwork,
             SharePlaying => Icon::Share,
             SavePlaying => Icon::Playlist,
+            FilterHistory => Icon::Search,
+            OfflineMusic => Icon::Library,
             ChooseOutput => Icon::Output,
             #[cfg(windows)]
             Background => Icon::Tray,
@@ -234,6 +236,8 @@ pub(in crate::app) enum MenuAction {
     LikePlaying,
     SharePlaying,
     SavePlaying,
+    FilterHistory,
+    OfflineMusic,
     ChooseOutput,
 }
 
@@ -257,6 +261,7 @@ pub(crate) fn app_menu_items(has_player: bool) -> Vec<MenuItem> {
     let mut items = vec![
         MenuItem::action("Home", Some("H"), true, Some("Go to"), MenuAction::GoHome),
         MenuItem::action("Library", Some("L"), true, None, MenuAction::OpenLibrary),
+        MenuItem::action("Offline music", None, true, None, MenuAction::OfflineMusic),
         MenuItem::action("Listening history", None, true, None, MenuAction::OpenListeningHistory),
         MenuItem::action("Search", Some("/"), true, None, MenuAction::BeginSearch),
     ];
@@ -308,7 +313,7 @@ pub(crate) fn keyboard_help_items() -> Vec<MenuItem> {
         MenuItem::help("Search", "/ or i", Some("Pages")),
         MenuItem::help("Home", "H", None),
         MenuItem::help("Library", "L", None),
-        MenuItem::help("Library categories", "1–6 / Tab", None),
+        MenuItem::help("Library categories", "1–7 / Tab", None),
         MenuItem::help("Library: liked / sort", "f / o", None),
         MenuItem::help("Now Playing", "P", None),
         MenuItem::help("Artist: play all top songs", "a", None),
@@ -400,8 +405,9 @@ impl App {
         let mut items = match self.view {
             View::Library => self.library_action_items(),
             View::ListeningHistory => vec![
-                MenuItem::action("Play selected song", Some("Enter"), !self.page_loading() && self.listening_history.error.is_none() && !self.listening_history.rows.is_empty(), Some("Listening history"), MenuAction::PlayHistoryTrack),
-                MenuItem::action("Refresh history", Some("r"), !self.page_loading(), None, MenuAction::RefreshListeningHistory),
+                MenuItem::action("Play selected song", Some("Enter"), !self.page_loading() && self.listening_history.error.is_none() && !self.listening_history.rows.is_empty(), Some(if self.listening_history.local {"Offline music"} else {"Listening history"}), MenuAction::PlayHistoryTrack),
+                MenuItem::action("Filter songs", Some("f"), !self.page_loading(), None, MenuAction::FilterHistory),
+                MenuItem::action("Refresh", Some("r"), !self.page_loading(), None, MenuAction::RefreshListeningHistory),
             ],
             View::Home => {
                 let selected = self.home_card();
@@ -921,6 +927,8 @@ impl App {
             MenuAction::LikePlaying => self.like_playing(),
             MenuAction::SharePlaying => self.share_playing(),
             MenuAction::SavePlaying => self.save_playing(),
+            MenuAction::OfflineMusic => self.open_music_list(true),
+            MenuAction::FilterHistory => self.listening_history.begin_filter(),
             MenuAction::ChooseOutput => self.choose_output(),
         }
     }

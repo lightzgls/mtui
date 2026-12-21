@@ -84,7 +84,7 @@ pub fn render(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap) {
         search_area,
         shell::Header {
             mode: app.mode,
-            view: app.view,
+            view: if app.offline_tab() { View::Library } else { app.view },
             query: &app.query,
             query_cursor: app.query_cursor,
             can_go_back: app.can_go_back(),
@@ -108,7 +108,7 @@ pub fn render(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap) {
     // so it reserves its own rect instead of going through `split_cover`.
     let cover_area = if app.view == View::Playing {
         render_player(frame, app, main_area, mouse)
-    } else if app.view == View::Library {
+    } else if app.view == View::Library || app.offline_tab() {
         library::render(frame, app, content_area, mouse);
         None
     } else if app.view == View::ListeningHistory {

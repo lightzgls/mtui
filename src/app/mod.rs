@@ -29,6 +29,11 @@ use preferences::DEFAULT_UNMUTED_VOLUME;
 mod account;
 mod artwork;
 pub(crate) mod browse;
+mod downloads;
+
+pub(crate) fn start_local() -> bool {
+    std::env::args_os().nth(1).is_some_and(|arg| arg == "--local")
+}
 pub(crate) mod controls;
 mod desktop;
 mod playback;
@@ -100,6 +105,7 @@ pub struct App {
     pub offset: usize,
     /// Transient one-line message shown in the status bar.
     pub status: String,
+    downloads: downloads::Downloads,
     pub should_quit: bool,
     /// Set by `B`, cleared by the event loop once it has actually let go of the
     /// terminal. A request rather than an action because detaching is the event
@@ -264,7 +270,9 @@ impl App {
             }
         };
         let presence = Presence::spawn(config::Discord::application_id(), config::Presence::load());
-        Self::with_services(player, source, graphics, settings, output_devices, presence)
+        let mut app = Self::with_services(player, source, graphics, settings, output_devices, presence);
+        if !app.scanning_music() { app.scan_music(); }
+        app
     }
 
 
@@ -297,6 +305,7 @@ impl App {
             selected: 0,
             offset: 0,
             status: String::new(),
+            downloads: Default::default(),
             should_quit: false,
             updater: crate::runtime::update::State::default(),
             wants_background: false,
@@ -367,7 +376,11 @@ impl App {
         // that has nothing else to do at launch, and the pane it fills is the
         // whole of what the user is looking at.
         app.sync_art_resolution(app.cover_edge());
-        app.request_home();
+        if start_local() {
+            app.open_music_list(true);
+        } else {
+            app.request_home();
+        }
         app
     }
 

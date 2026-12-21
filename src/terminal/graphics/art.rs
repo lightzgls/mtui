@@ -44,6 +44,7 @@ const _: () = {
 };
 
 pub struct ArtCache {
+    pub(crate) downloaded: HashSet<String>,
     edge: u32,
     art: HashMap<String, Cover>,
     /// Every key that has been asked for, whether or not a picture came back.
@@ -64,6 +65,7 @@ pub struct ArtCache {
 impl Default for ArtCache {
     fn default() -> Self {
         Self {
+            downloaded: HashSet::new(),
             edge: EDGE, art: HashMap::new(), asked: HashSet::new(),
             recent: VecDeque::new(), visible: HashSet::new(),
         }
