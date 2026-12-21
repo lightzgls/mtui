@@ -1,14 +1,15 @@
 use super::{directory, files};
 use crate::source::{
     Track, cover,
+    http::Http,
     listening::journal::Play,
-    lrclib,
+    lrclib, worker,
     youtube::{
-        is_video_id,
-        watch::Lyrics,
+        YouTube, is_video_id,
+        watch::{self, Lyrics},
     },
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use lofty::{
     config::WriteOptions,
     picture::{Picture, PictureType},
@@ -377,10 +378,199 @@ fn publish(
     Ok(())
 }
 
+fn should_retry_download(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    [
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection aborted",
+        "remote end closed",
+        "temporary failure",
+        "unable to download fragment",
+        "incomplete read",
+        "did not get any data blocks",
+        "http error 408",
+        "http error 429",
+        "http error 500",
+        "http error 502",
+        "http error 503",
+        "http error 504",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+}
+
+fn fetch_audio(
+    yt: &YouTube,
+    root: &Path,
+    id: &str,
+    format: Format,
+) -> Result<(tempfile::TempDir, Vec<u8>)> {
+    let formats = if format == Format::M4a {
+        "141/140/bestaudio[ext=m4a]"
+    } else {
+        "141/140/bestaudio[ext=m4a]/bestaudio"
+    };
+    let mut cmd = crate::source::command(yt.bin());
+    cmd.args([
+        "--ignore-config",
+        "--no-playlist",
+        "--no-overwrites",
+        "--no-progress",
+        "--no-js-runtimes",
+        "--socket-timeout",
+        "15",
+        "--retries",
+        "3",
+        "--fragment-retries",
+        "3",
+        "--abort-on-unavailable-fragments",
+        "--retry-sleep",
+        "http:linear=1::2",
+        "--retry-sleep",
+        "fragment:linear=1::2",
+        "--http-chunk-size",
+        "512K",
+        "-f",
+        formats,
+        "-o",
+        "audio.%(ext)s",
+        "--no-simulate",
+        "--print",
+        "%(title,track)j",
+        "--print",
+        "%(artist,uploader)j",
+        "--print",
+        "%(album)j",
+        "--print",
+        "%(genre)j",
+    ]);
+    if let Some(runtime) = yt.js_runtime() {
+        cmd.args(["--js-runtimes", runtime]);
+    }
+    cmd.arg(format!("https://www.youtube.com/watch?v={id}"))
+        .stdin(Stdio::null());
+    for attempt in 1..=3 {
+        let stage = tempfile::Builder::new()
+            .prefix(".mtui-")
+            .tempdir_in(root)
+            .context("Could not create a temporary download folder")?;
+        // Use the same arguments but a fresh folder after a failed process.
+        let out = crate::source::command(cmd.get_program())
+            .args(cmd.get_args())
+            .arg("--paths")
+            .arg(stage.path())
+            .stdin(Stdio::null())
+            .output()
+            .context("Could not start yt-dlp")?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() {
+            return Ok((stage, out.stdout));
+        }
+        let detail = stderr
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("ERROR:"))
+            .or_else(|| stderr.lines().next_back())
+            .map(crate::runtime::diagnostics::safe_message)
+            .filter(|line| !line.is_empty())
+            .unwrap_or_else(|| format!("yt-dlp exited with {}", out.status));
+        if attempt == 3 || !should_retry_download(&stderr) {
+            bail!("{detail}");
+        }
+        std::thread::sleep(Duration::from_secs(2 * attempt));
+    }
+    unreachable!("the final attempt always returns")
+}
+
+pub(crate) fn download(yt: &YouTube, mut track: Track, format: Format) -> Result<String> {
+    let id = track.id.clone();
+    if !is_video_id(&id) {
+        bail!("Invalid song ID");
+    }
+    let root = directory()?;
+    if scan_at(&root)?.saved.contains_key(&id) {
+        return Ok("Already downloaded".into());
+    }
+    let (stage, stdout) = fetch_audio(yt, &root, &id, format)?;
+    let output = String::from_utf8_lossy(&stdout);
+    let mut fields = output.lines().map(|s| {
+        serde_json::from_str::<String>(s)
+            .ok()
+            .filter(|v| v != "NA" && !v.is_empty())
+    });
+    let (title, artist, album) = (
+        fields.next().flatten(),
+        fields.next().flatten(),
+        fields.next().flatten(),
+    );
+    let genre = fields.next().flatten();
+    let genre = genre
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "NA");
+    let http = Http::new().ok();
+    let watch = http.as_ref().and_then(|h| watch::fetch(h, &id).ok());
+    if let Some(t) = watch
+        .as_ref()
+        .and_then(|w| w.queue.iter().find(|t| t.id == id))
+    {
+        track.title.clone_from(&t.title);
+        if !t.uploader.is_empty() {
+            track.uploader.clone_from(&t.uploader);
+        }
+        track.duration = t.duration.or(track.duration);
+        track.album = t.album.clone().or(track.album);
+    }
+    if track.title.is_empty() {
+        track.title = title.unwrap_or_else(|| id.clone());
+    }
+    if track.uploader.is_empty() {
+        track.uploader = artist.unwrap_or_default();
+    }
+    track.album = track.album.or(album);
+    let query = lrclib::Query::new(
+        &track.uploader,
+        &track.title,
+        track.album.as_deref(),
+        track.duration,
+    );
+    let words = http.as_ref().and_then(|h| {
+        worker::lyrics(
+            h,
+            watch.as_ref().and_then(|w| w.lyrics_id.as_deref()),
+            query.as_ref(),
+        )
+        .ok()
+    });
+    let img = cover::download_jpeg(&id, watch.as_ref().and_then(|w| w.artwork_url.as_deref()));
+    publish(
+        &root,
+        stage.path(),
+        &track,
+        format,
+        genre,
+        img.as_deref(),
+        words.as_ref(),
+    )?;
+    Ok("Saved to Offline music".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::source::youtube::watch::TimedLine;
+
+    #[test]
+    fn only_temporary_download_failures_restart_the_transfer() {
+        assert!(should_retry_download(
+            "ERROR: HTTP Error 503: Service Unavailable"
+        ));
+        assert!(should_retry_download("ERROR: Connection reset by peer"));
+        assert!(!should_retry_download("ERROR: Private video"));
+        assert!(!should_retry_download("ERROR: No space left on device"));
+    }
 
     #[test]
     fn lrc_precision_and_unicode_survive() {

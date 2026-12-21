@@ -338,6 +338,7 @@ struct AccountWork {
 }
 
 pub struct SourceWorker {
+    pub(crate) downloader: YouTube,
     #[cfg(test)]
     test_requests: Option<Sender<Request>>,
     tx: Sender<Request>,
@@ -370,6 +371,7 @@ impl SourceWorker {
         let (account_tx, _) = sync_channel(32);
         let (history_tx, _) = channel();
         let worker = Self {
+            downloader: YouTube::default(),
             test_requests: Some(tx.clone()), tx,
             cover_tx: Inbox::new(Kind::Cover),
             metadata_tx: Inbox::new(Kind::Browse),
@@ -382,6 +384,7 @@ impl SourceWorker {
     }
 
     pub fn spawn(yt: YouTube) -> Result<Self> {
+        let downloader = yt.clone();
         let (req_tx, req_rx) = channel::<Request>();
         let cover_req_tx = Inbox::new(Kind::Cover);
         let cover_req_rx = cover_req_tx.clone();
@@ -450,6 +453,7 @@ impl SourceWorker {
             .context("failed to spawn artwork worker")?;
 
         Ok(Self {
+            downloader,
             #[cfg(test)]
             test_requests: None,
             tx: req_tx,
@@ -1160,7 +1164,7 @@ impl LyricsCache {
 /// Whichever way it goes, LRCLIB failing is never what the user is told about:
 /// the error surfaced is YouTube's, because that is the source the tab is
 /// nominally showing.
-fn lyrics(
+pub(super) fn lyrics(
     http: &Http,
     browse_id: Option<&str>,
     query: Option<&lrclib::Query>,

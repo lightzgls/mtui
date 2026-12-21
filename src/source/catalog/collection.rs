@@ -74,6 +74,14 @@ fn extend(page: &mut Page, mut token: Option<String>, mut next: impl FnMut(&str)
     }
 }
 
+pub(crate) fn download_tracks(endpoint: &BrowseEndpoint) -> Result<Vec<Track>> {
+    let page = fetch(&Http::new()?, endpoint, "Playlist")?;
+    if page.details.truncated || page.tracks.is_empty() {
+        bail!("Could not read the complete track list");
+    }
+    Ok(page.tracks)
+}
+
 fn find<'a>(json: &'a Value, key: &str) -> Option<&'a Value> {
     match json {
         Value::Object(object) => object

@@ -1,5 +1,7 @@
 //! Local media always stays inside the configured library. Never interpret
 //! an ID from the journal or a remote playlist as a filesystem path.
+#[cfg(test)]
+use super::youtube::YouTube;
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -49,6 +51,41 @@ pub(crate) use storage::*;
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    fn fixture_track(id: &str) -> crate::source::Track {
+        crate::source::Track {
+            id: id.into(),
+            title: String::new(),
+            uploader: String::new(),
+            album: None,
+            duration: None,
+            artist_ref: None,
+            additional_artists: vec![],
+        }
+    }
+
+    #[test]
+    fn rejects_paths_and_non_video_ids_before_starting_a_helper() {
+        for id in ["../track.mp3", "local:foo", "a/bcdefghij", ""] {
+            assert!(download(&YouTube::default(), fixture_track(id), Format::M4a).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "Downloads Big Buck Bunny audio into an explicit fixture folder"]
+    fn offline_fixture_download() {
+        assert!(std::env::var_os("MTUI_MUSIC_DIR").is_some());
+        let yt = YouTube::new(std::env::var("MTUI_YT_DLP").unwrap())
+            .with_js_runtime(std::env::var("MTUI_JS_RUNTIME").ok());
+        println!(
+            "{}",
+            download(&yt, fixture_track("aqz-KE-bpKQ"), Format::M4a).unwrap()
+        );
+        assert_eq!(
+            download(&yt, fixture_track("aqz-KE-bpKQ"), Format::M4a).unwrap(),
+            "Already downloaded"
+        );
+    }
 
     #[test]
     #[ignore = "Plays local fixture files at zero volume using an audio device"]
