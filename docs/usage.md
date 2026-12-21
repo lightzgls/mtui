@@ -638,8 +638,11 @@ The report contains no raw log lines, account data, or listening history. If
 your terminal blocks clipboard access, the report is also shown on screen.
 
 **Listening history.** Open **Library → History** or **Menu → Listening history** to see recorded
-plays, newest first. The list shows the song, artist, and local time. Press
-Enter or double-click a row to play the song again. This list reads MTUI's local
+plays grouped by local calendar day, newest first. Each row shows the cover
+when available, song, artist, time and listening duration. Click anywhere on
+the row or press Enter to play it in Now Playing. Back restores your position. Press `f` to filter by song, artist or album,
+then Enter to keep the filter or Esc to cancel. Esc clears an applied filter.
+History totals follow the filter. This list reads MTUI's local
 journal and is available without signing in. Press `r` to refresh it.
 
 With YouTube Music signed in, MTUI reports a song after

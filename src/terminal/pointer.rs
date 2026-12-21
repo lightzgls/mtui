@@ -111,7 +111,9 @@ impl Pointer {
                         && at.saturating_duration_since(press.at) <= DOUBLE_CLICK_TIME
                         && mouse.action_at(x, y).and_then(|action| app.song_click(action)).as_ref() == Some(&press.target)
                     {
-                        if press.double { app.handle_mouse_action(press.target.activate)?; }
+                        let history = matches!(press.target.activate, MouseAction::PlayHistoryTrack(_))
+                            && !app.listening_history.local;
+                        if history || press.double { app.handle_mouse_action(press.target.activate)?; }
                         else { self.last_click = Some(press); }
                     }
                 }

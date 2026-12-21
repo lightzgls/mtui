@@ -617,6 +617,46 @@ fn player_button_shortcuts_leave_search_text_entry_and_modals_in_control() {
 }
 
 #[test]
+fn history_groups_days_and_one_click_opens_the_exact_track() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use crate::source::listening::journal::Play;
+    let (mut app, _driver, requests) = fixture();
+    app.view = View::ListeningHistory;
+    let mut plays = (0..16).map(|i| Play::new(&track(i), Duration::from_secs(35))).collect::<Vec<_>>();
+    let today = chrono::Local::now().date_naive();
+    for (i, play) in plays.iter_mut().enumerate() {
+        let date = today - chrono::Days::new((i / 2) as u64);
+        play.at = date.and_hms_opt(12,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp() as u64;
+    }
+    app.apply_listening_history(Ok(plays));
+    let mut mouse = crate::ui::MouseMap::default();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+    terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
+    let buf = terminal.backend().buffer();
+    let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+    assert_eq!(text.matches("Today").count(), 1);
+    assert_eq!(text.matches("Yesterday").count(), 1);
+    assert!(text.contains("Song 2") && text.contains("Artist"));
+    let hits = |mouse: &crate::ui::MouseMap, i| (0..30).find_map(|y| (0..80).find_map(|x|
+        (mouse.action_at(x,y)==Some(MouseAction::PlayHistoryTrack(i))).then_some((x,y)))).unwrap();
+    let (column,row) = hits(&mouse, 2);
+    assert_eq!(mouse.action_at(column+9,row+1),Some(MouseAction::PlayHistoryTrack(2)));
+    let mut pointer = crate::terminal::pointer::Pointer::default();
+    for kind in [MouseEventKind::Down(MouseButton::Left),MouseEventKind::Up(MouseButton::Left)] {
+        pointer.handle_at(&mut app, &mouse, MouseEvent {kind,column,row,modifiers:KeyModifiers::NONE},Instant::now()).unwrap();
+    }
+    assert_eq!(app.view, View::Playing);
+    assert_eq!(app.now.as_ref().unwrap().video_id, "song-2");
+    assert_eq!(requests.try_iter().filter(|r| matches!(r,Request::Resolve { id,.. } if id=="song-2")).count(),1);
+    app.handle_mouse_action(MouseAction::GoBack).unwrap();
+    assert_eq!(app.view, View::ListeningHistory);
+    assert_eq!(app.listening_history.selected, 2);
+    app.listening_history.selected = 15;
+    terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
+    hits(&mouse,15);
+}
+
+#[test]
 fn song_clicks_select_then_double_click_enter_or_context_menu_works_across_pages() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     for activation in ["double-click", "Enter", "context menu"] {
@@ -648,6 +688,7 @@ fn song_clicks_select_then_double_click_enter_or_context_menu_works_across_pages
                     MouseAction::OpenLibraryItem(0)
                 }
                 View::ListeningHistory => {
+                    app.listening_history.local = true; // Offline list keeps selection before activation.
                     app.listening_history.rows = vec![crate::source::listening::journal::Play::new(&track(9), Duration::from_secs(30))].into();
                     MouseAction::PlayHistoryTrack(0)
                 }

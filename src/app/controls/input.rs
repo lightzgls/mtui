@@ -137,6 +137,12 @@ impl App {
             return Ok(());
         }
 
+        if self.view == View::ListeningHistory && self.listening_history.editing
+            && self.menu.is_none() && !self.overlay.is_open() && self.mode == Mode::Browse
+        {
+            self.listening_history.filter_key(key);
+            return Ok(());
+        }
         if is_ctrl_key(key, 'k') {
             // Menus never displace a sign-in, picker, message or Settings.
             if !self.overlay.is_open() {
