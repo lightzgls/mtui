@@ -100,11 +100,6 @@ pub enum Request {
         /// back exactly what is being recovered from.
         bypass_cache: bool,
     },
-    /// Resolve through the fast player API before the user has committed to
-    /// anything, so Enter can use a warm URL without speculative yt-dlp work.
-    Prefetch {
-        id: String,
-    },
     /// Music sleeve for a track, with a video-thumbnail fallback.
     Cover {
         id: String,
@@ -315,13 +310,6 @@ pub enum Response {
     Comments {
         video_id: String,
         comments: Box<Result<crate::source::youtube::watch::Comments, String>>,
-    },
-    /// A speculative resolve finished. `ready` is false when it failed --
-    /// deliberately not a `Failed`, since the user never asked for this and can
-    /// do nothing about it; the error resurfaces if they do play the track.
-    Prefetched {
-        id: String,
-        ready: bool,
     },
     /// `art` is `None` when the fetch or decode failed. The id comes back so a
     /// response that arrives after the user has moved on can be discarded.
@@ -597,7 +585,6 @@ fn name(req: &Request) -> &'static str {
         Request::ChangePlaylist { .. } => "ChangePlaylist",
         Request::Search { .. } => "Search",
         Request::Resolve { .. } => "Resolve",
-        Request::Prefetch { .. } => "Prefetch",
         Request::Cover { .. } => "Cover",
         Request::Art { .. } => "Art",
         Request::PersonalHome { .. } => "PersonalHome",
@@ -646,8 +633,7 @@ impl Drop for SourceWorker {
 /// the queue against it is what makes skipping through tracks responsive: a
 /// resolve costs seconds, so a user who presses Enter four times would
 /// otherwise wait out all four before hearing the fourth. Only the last of a
-/// run is worth doing, and a speculative prefetch queued in front of one is
-/// worth nothing at all.
+/// run is worth doing.
 fn run(
     yt: YouTube,
     rx: Receiver<Request>,
@@ -878,22 +864,6 @@ fn run_source_loop(
                     ),
                 }
                 Response::Resolved { id, title, stream }
-            }
-            Request::Prefetch { id } => {
-                // Nothing speculative may run in front of a play. The cache is
-                // still worth consulting -- it is a scan of 32 entries -- so an
-                // already-warm track is still reported as warm.
-                let ready = if let Ok(active) = resolver.as_mut() {
-                    active.set_session(playback_session());
-                    if taken < asked.load(Ordering::SeqCst) {
-                        active.is_cached(&id)
-                    } else {
-                        active.prefetch_fast(&id)
-                    }
-                } else {
-                    false
-                };
-                Response::Prefetched { id, ready }
             }
             Request::Shutdown => break,
             // Routed to the cover, library, page or sign-in threads by `send`.
@@ -1398,11 +1368,6 @@ mod tests {
                 bypass_cache: false,
             })
             .unwrap();
-        request_tx
-            .send(Request::Prefetch {
-                id: "next".to_string(),
-            })
-            .unwrap();
         request_tx.send(Request::Shutdown).unwrap();
 
         run_source_loop(
@@ -1423,10 +1388,7 @@ mod tests {
                 ..
             } if id == "video" && reason == "resolver unavailable"
         ));
-        assert!(matches!(
-            response_rx.recv().unwrap(),
-            Response::Prefetched { id, ready: false } if id == "next"
-        ));
+        assert!(response_rx.try_recv().is_err());
     }
 
 }

@@ -866,7 +866,7 @@ fn selected_song_menus_queue_the_correct_song_on_every_browsing_page_without_int
             assert_eq!(now.playing, Some(0));
             assert!(app.menu.is_none());
             assert!(driver.commands.try_recv().is_err());
-            assert!(requests.try_iter().all(|request| matches!(request, Request::Prefetch { id } if next && id == "song-9")));
+            assert!(requests.try_recv().is_err(), "editing the queue must not resolve an unplayed track");
         }
     }
 }
@@ -2127,7 +2127,7 @@ fn mixed_queue_actions_keep_current_identity_and_memory_bounded() {
             }
             assert_eq!(now.queue[..=at].iter().map(|t| t.id.clone()).collect::<Vec<_>>(), prefix,
                 "seed {initial_seed}, step {step}, action {action} changed the current song/history");
-            if step % 5 == 0 && now.next_in_queue().is_some() {
+            if step % 5 == 0 && now.playing.is_some_and(|i| i + 1 < now.queue.len()) {
                 now.playing = Some(at + 1);
                 let current = now.queue[at + 1].id.clone();
                 now.trim();

@@ -374,11 +374,6 @@ impl NowPlaying {
         Some(track)
     }
 
-    /// The track the queue would play next, if there is one.
-    pub(in crate::app) fn next_in_queue(&self) -> Option<&Track> {
-        self.queue.get(self.playing? + 1)
-    }
-
     pub(in crate::app) fn advanced_index(&self, delta: isize, auto: bool) -> Option<usize> {
         let current = self.playing?;
         if auto && delta > 0 && self.repeat == RepeatMode::One {

@@ -1,6 +1,5 @@
 //! Artist song expansion and ordered playback retain the artist as Back's target.
 use std::collections::HashSet;
-use std::time::Instant;
 
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -309,11 +308,6 @@ impl App {
 
 
     pub(in crate::app) fn handle_artist_key(&mut self, key: KeyEvent) -> Result<()> {
-        let before = self
-            .artist
-            .as_ref()
-            .map(|artist| (artist.section, artist.song, artist.card));
-
         match key.code {
             KeyCode::Char('a') => self.more_artist_songs(true),
             KeyCode::Char('e') => self.more_artist_songs(false),
@@ -343,13 +337,6 @@ impl App {
             _ => {}
         }
 
-        let after = self
-            .artist
-            .as_ref()
-            .map(|artist| (artist.section, artist.song, artist.card));
-        if before != after {
-            self.prefetch.selection_changed(Instant::now());
-        }
         Ok(())
     }
 

@@ -59,17 +59,12 @@ use terminal::graphics::{kitty, sixel};
 /// Poll cadence without input. Actual drawing follows visible changes.
 const TICK: Duration = Duration::from_millis(200);
 
-/// Cadence while a request is outstanding. A prefetched track resolves from
-/// cache almost instantly, and waiting out a full [`TICK`] to notice would be
-/// most of what latency it has left.
+/// Poll faster while awaiting a source response.
 const BUSY_TICK: Duration = Duration::from_millis(50);
 
 /// Cadence with no window up.
 ///
-/// Nothing is being drawn, so the only work left is advancing the queue and
-/// warming the track after it -- neither of which anyone is watching a clock
-/// for. A fifth of a second of slack costs nothing audible and keeps a
-/// backgrounded player off the CPU.
+/// The background player keeps track of playback and queue advancement.
 const IDLE_TICK: Duration = Duration::from_millis(500);
 
 fn main() -> Result<()> {
@@ -247,11 +242,8 @@ fn run_foreground(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
             #[cfg(windows)]
             { app.graphics.cell = console::cell_size(); }
             redraw |= app.poll_source();
-            // Before the prefetch: a track that just ended starts the next one
-            // here, and the prefetch warms the one after it.
             app.tick_playback();
             app.tick_page();
-            app.tick_prefetch();
             app.tick_presence();
             sync_media(app, media);
             sync_foreground_tray(app, tray);
@@ -709,7 +701,6 @@ fn run_background(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
         }
         app.poll_source();
         app.tick_playback();
-        app.tick_prefetch();
         // Unlike `tick_page` below, this one *is* kept: the Discord card is the
         // one part of a backgrounded player other people can still see, so
         // letting go of the terminal must not freeze it on whatever was playing

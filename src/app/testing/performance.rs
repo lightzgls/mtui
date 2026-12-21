@@ -71,7 +71,6 @@ fn compare_foreground_frame_work() {
                 let changed = app.poll_source();
                 app.tick_playback();
                 app.tick_page();
-                app.tick_prefetch();
                 app.tick_presence();
                 let snapshot = app.snapshot();
                 let lyric = (tab == Tab::Lyrics)

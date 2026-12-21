@@ -235,7 +235,6 @@ impl App {
         self.home_shelf = 0;
         self.home_card = 0;
         self.home_top = 0;
-        self.prefetch.clear_selection();
         self.art = ArtCache::default();
         self.sync_art_resolution(self.cover_edge());
     }

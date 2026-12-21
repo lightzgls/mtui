@@ -1,7 +1,6 @@
 //! Playback transitions, stream recovery, queue dispatch, and listening progress.
 
 pub(super) mod now_playing;
-pub(super) mod prefetch;
 
 use std::time::{Duration, Instant};
 
@@ -11,7 +10,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::runtime::config;
 use crate::player::{Command, PlayState, PlayerEvent, Snapshot};
 use crate::source::{StreamUrl, Track, listening::journal};
-use crate::source::catalog::home::Target;
 use crate::source::youtube::watch::QueuePage;
 use crate::source::worker::Request;
 
@@ -41,11 +39,7 @@ pub(super) const MAX_AUTO_SKIPS: u8 = 3;
 
 /// Tracks remaining ahead at which the next page is asked for.
 ///
-/// Not zero, which is the whole point. At zero the user hears silence for a
-/// round trip *plus* a cold resolve -- seconds of it -- where five tracks of
-/// warning means the page lands, and the track after it is prefetched, long
-/// before either is needed. The same argument that puts the prefetch behind the
-/// watch response rather than behind the track ending.
+/// Fetch the next page of metadata before the current queue runs dry.
 pub(super) const QUEUE_LOW: usize = 5;
 
 /// Failed top-ups in a row before the queue stops asking.
@@ -408,14 +402,6 @@ impl App {
             return;
         }
 
-        // The queue may have been down to its last track when this landed, in
-        // which case the track now after it has never been warmed -- and it is
-        // about to be the one playing. Cheap when it was already prefetched:
-        // the worker answers a warm id out of its cache.
-        if let Some(next) = now.next_in_queue().map(|track| track.id.clone()) {
-            let _ = self.source.send(Request::Prefetch { id: next });
-        }
-
         // The queue ran dry before this page arrived: the last track ended, the
         // advance found nothing to move to, and the player has been sitting in
         // silence since. There is something to play now, so it starts -- which
@@ -729,7 +715,6 @@ impl App {
             };
             return;
         }
-        self.prefetch_queue_next();
         if let Some(now) = &self.now {
             let at = now.cursor[Tab::UpNext.index()];
             self.status = format!("Moved {} to Up next #{}", now.queue[at].title,
@@ -780,20 +765,7 @@ impl App {
         if shuffled == 0 {
             return;
         }
-        self.prefetch_queue_next();
         self.status = format!("shuffled {shuffled} upcoming tracks");
-    }
-
-
-    pub(super) fn prefetch_queue_next(&self) {
-        let next = self
-            .now
-            .as_ref()
-            .and_then(NowPlaying::next_in_queue)
-            .map(|track| track.id.clone());
-        if let Some(id) = next {
-            let _ = self.source.send(Request::Prefetch { id });
-        }
     }
 
 
@@ -904,85 +876,6 @@ impl App {
         };
         if !listening.heard.is_zero() {
             journal::record_final(&track, listening.report(&track.id));
-        }
-    }
-
-
-    /// Speculatively resolves the selected track once the selection has sat
-    /// still for the selection debounce. Called once per frame.
-    ///
-    /// This removes the pooled player-API round trip from Enter when possible.
-    /// Difficult tracks are deliberately not sent through yt-dlp here: a child
-    /// process already running cannot be superseded by a later selection.
-    pub fn tick_prefetch(&mut self) {
-        // Never compete for the serial worker with a request the user is
-        // waiting on, and never stack two speculative resolves.
-        if self.awaiting() {
-            return;
-        }
-        // Nothing playable is under the cursor while a modal has it, so there
-        // is nothing worth warming.
-        if self.overlay.is_open() || self.menu.is_some() {
-            return;
-        }
-        if !self.prefetch.take_settled_selection(Instant::now()) {
-            return;
-        }
-
-        let Some(id) = self.selected_id() else {
-            return;
-        };
-        if self.prefetch.is_ready(&id) {
-            return;
-        }
-        if self
-            .source
-            .send(Request::Prefetch { id: id.clone() })
-            .is_ok()
-        {
-            self.prefetch.begin(id);
-        }
-    }
-
-
-    /// The video id Enter would play right now, if Enter would play anything.
-    ///
-    /// Both browsing views can hold one, so both are worth warming -- a card on
-    /// the landing page is exactly as likely to be the next thing played as a
-    /// row in the results.
-    pub(super) fn selected_id(&self) -> Option<String> {
-        match self.view {
-            View::ListeningHistory => self.listening_history.rows.get(self.listening_history.selected).map(|play| play.id.clone()),
-            View::Library => self.library.selected().and_then(|item| item.available.then_some(item)).and_then(|item| item.track.as_ref()).map(|track| track.id.clone()),
-            View::Tracks => Some(self.selected_result_track()?.id.clone()),
-            View::Home => match &self.home_card()?.target {
-                Target::Play { video_id } => Some(video_id.clone()),
-                // Opening one is a round trip of its own, and nothing about
-                // which track it lands on is knowable from here.
-                Target::Open { .. } | Target::Artist { .. } => None,
-            },
-            // The queue row under the cursor when there is one, and otherwise
-            // whatever the queue will play next -- which is the track this view
-            // is most likely to need resolved, since it plays itself.
-            View::Playing => {
-                let now = self.now.as_ref()?;
-                let selected = (now.tab == Tab::UpNext)
-                    .then(|| now.queue.get(now.cursor()))
-                    .flatten();
-                Some(selected.or_else(|| now.next_in_queue())?.id.clone())
-            }
-            View::Artist => {
-                let artist = self.artist.as_ref()?;
-                artist
-                    .selected_track()
-                    .map(|track| track.id.clone())
-                    .or_else(|| {
-                        artist.selected_card().and_then(|card| match &card.target {
-                            Target::Play { video_id } => Some(video_id.clone()),
-                            Target::Open { .. } | Target::Artist { .. } => None,
-                        })
-                    })
-            }
         }
     }
 
@@ -1166,10 +1059,6 @@ impl App {
             }
             return;
         }
-        // Resolving takes seconds and spawns yt-dlp, so it goes to the worker
-        // and playback starts when the response arrives -- unless a prefetch
-        // already warmed the cache, in which case the round trip is all that is
-        // left and saying "resolving" would be a lie the user can see through.
         if let Some(track) = self.results.get(self.selected).cloned() {
             self.play_track(track, false);
         }

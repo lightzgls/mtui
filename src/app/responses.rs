@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::player::Command;
 use crate::source::youtube::watch::Watch;
-use crate::source::worker::{Request, Response};
+use crate::source::worker::Response;
 
 use super::App;
 use crate::app::browse::navigation::{Mode, View};
@@ -104,7 +104,6 @@ impl App {
                 self.offset = 0;
                 // Start the debounce on the top hit: it is what Enter plays
                 // most of the time, so it is the one worth having warm.
-                self.prefetch.selection_changed(Instant::now());
                 // Results are the point of a search, including an honest empty
                 // result. Ending the edit here makes one Back restore its origin.
                 self.mode = Mode::Browse;
@@ -144,7 +143,6 @@ impl App {
                 self.offset = self.offset.min(self.selected);
                 self.browsing = Some(if actual_title.is_empty() { title } else { actual_title });
                 self.browsing_endpoint = Some(endpoint);
-                self.prefetch.selection_changed(Instant::now());
             }
             Response::Artist {
                 browse_id, page, ..
@@ -164,7 +162,6 @@ impl App {
                 if self.view == View::Artist {
                     self.status = status;
                 }
-                self.prefetch.selection_changed(Instant::now());
             }
             Response::ArtistSongs { request_id, browse_id, page } => {
                 self.apply_artist_songs(request_id, &browse_id, *page);
@@ -220,9 +217,6 @@ impl App {
                 if let Some(now) = self.for_track(&video_id) {
                     now.comments = panel(*comments);
                 }
-            }
-            Response::Prefetched { id, ready } => {
-                self.prefetch.apply(id, ready);
             }
             Response::Art { key, art, edge } => {
                 if edge >= self.art.edge() {
@@ -354,14 +348,6 @@ impl App {
         }
         if now.related_id.is_none() {
             now.related = Panel::Empty("nothing related came back for this track".to_string());
-        }
-
-        // Warm the track after this one while the current one plays. This is
-        // the whole reason the queue is worth having early: an automatic
-        // advance that hits the URL cache starts in milliseconds, where a cold
-        // one spends seconds of silence between tracks.
-        if let Some(next) = now.next_in_queue().map(|track| track.id.clone()) {
-            let _ = self.source.send(Request::Prefetch { id: next });
         }
 
         // Listening history and recommendations must use the same canonical

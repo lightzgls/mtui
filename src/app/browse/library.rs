@@ -1,6 +1,5 @@
 //! Library caches retain each category's position without copying collections into Back history.
 
-use std::time::Instant;
 
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -350,7 +349,6 @@ impl App {
         } else {
             self.status.clear();
         }
-        self.prefetch.selection_changed(Instant::now());
     }
 
     pub(in crate::app) fn cycle_library_sort(&mut self) {
@@ -437,7 +435,6 @@ impl App {
         };
         if let Some(selected) = selected {
             self.library.collection_mut().selected = selected;
-            self.prefetch.selection_changed(Instant::now());
             if selected + columns >= self.library.collection().items.len() {
                 self.request_library(true);
             }

@@ -1,6 +1,5 @@
 //! Home's opening shelves match the cover-led layout while keeping real feed data.
 
-use std::time::Instant;
 
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -150,7 +149,6 @@ impl App {
             self.home_card = 0;
             self.home_top = 0;
         }
-        self.prefetch.selection_changed(Instant::now());
     }
 
 
@@ -213,7 +211,7 @@ impl App {
     /// cannot be moved with the arrow keys reads as broken far more often than
     /// a page that will not scrub the audio.
     pub(in crate::app) fn handle_home_key(&mut self, key: KeyEvent) -> Result<()> {
-        let (was_shelf, was_card) = (self.home_shelf, self.home_card);
+        let was_shelf = self.home_shelf;
         let last_shelf = self.home.len().saturating_sub(1);
         let rows = self.home_grid_rows.max(1);
         let last_card = self
@@ -269,10 +267,6 @@ impl App {
                     .get(self.home_shelf)
                     .map_or(0, |shelf| shelf.cards.len().saturating_sub(1)),
             );
-        }
-        // Same debounce as the results list, and for the same reason.
-        if (self.home_shelf, self.home_card) != (was_shelf, was_card) {
-            self.prefetch.selection_changed(Instant::now());
         }
         Ok(())
     }

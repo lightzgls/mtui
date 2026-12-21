@@ -23,7 +23,7 @@ use crate::source::worker::{PageRequestId, SourceWorker};
 
 use browse::{library, navigation::{HistoryEntry, PageRequestKind}};
 use controls::{actions, menu::MenuAction, preferences};
-use playback::{PlaybackState, prefetch::PrefetchState};
+use playback::PlaybackState;
 use preferences::DEFAULT_UNMUTED_VOLUME;
 
 mod account;
@@ -209,8 +209,6 @@ pub struct App {
     pub now: Option<NowPlaying>,
     /// Transport transitions and listening progress for the current play.
     playback: PlaybackState,
-    /// Debounced selection probes and their cache knowledge.
-    prefetch: PrefetchState,
     /// The view to return to from the player page. Remembered rather than
     /// assumed, because a track can be started from any of the three lists and
     /// Esc should go back to the one it came from.
@@ -349,7 +347,6 @@ impl App {
             preferences: preferences::State::default(),
             now: None,
             playback: PlaybackState::default(),
-            prefetch: PrefetchState::default(),
             back_to: View::Home,
             player_back: None,
             search_origin: View::Home,

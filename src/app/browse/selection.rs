@@ -114,7 +114,6 @@ impl App {
             now.cursor[Tab::UpNext.index()] = now.cursor[Tab::UpNext.index()].min(now.queue.len().saturating_sub(1));
         }
         if next {
-            self.prefetch_queue_next();
             self.status = format!("playing {} next", track.label());
         } else {
             self.status = format!("added {} to the queue", track.label());

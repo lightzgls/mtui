@@ -1,6 +1,5 @@
 //! Keyboard and mouse action dispatch.
 
-use std::time::Instant;
 
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -295,7 +294,6 @@ impl App {
             MouseAction::SelectLibraryItem(index) if self.view == View::Library => {
                 if index < self.library.collection().items.len() {
                     self.library.collection_mut().selected = index;
-                    self.prefetch.selection_changed(Instant::now());
                 }
             }
             MouseAction::PageLibrary { offset, visible } if self.view == View::Library && visible > 0 => {
@@ -330,7 +328,6 @@ impl App {
                 if let Some(selected) = selected {
                     self.home_shelf = shelf;
                     self.home_card = card;
-                    self.prefetch.selection_changed(Instant::now());
                     self.activate_card(selected);
                 }
             }
@@ -342,7 +339,6 @@ impl App {
                 {
                     self.home_shelf = shelf;
                     self.home_card = card;
-                    self.prefetch.selection_changed(Instant::now());
                 }
             }
             MouseAction::PageHomeShelf { shelf, offset, columns, rows } if self.view == View::Home => {
@@ -355,7 +351,6 @@ impl App {
                     self.home_shelf = shelf;
                     self.home_card = first;
                     self.home_grid_rows = rows;
-                    self.prefetch.selection_changed(Instant::now());
                 }
             }
             MouseAction::OpenArtistSong(index) | MouseAction::SelectArtistSong(index) if self.view == View::Artist => {
@@ -364,7 +359,6 @@ impl App {
                 {
                     view.section = 0;
                     view.song = index;
-                    self.prefetch.selection_changed(Instant::now());
                     if matches!(action, MouseAction::OpenArtistSong(_)) { self.open_artist_selection(); }
                 }
             }
@@ -375,7 +369,6 @@ impl App {
                 {
                     view.section = shelf + usize::from(!page.top_songs.is_empty());
                     view.card = card;
-                    self.prefetch.selection_changed(Instant::now());
                     if matches!(action, MouseAction::OpenArtistCard { .. }) { self.open_artist_selection(); }
                 }
             }
@@ -387,7 +380,6 @@ impl App {
                     view.section = 0;
                     view.song_offset = offset.min(page.top_songs.len().saturating_sub(visible));
                     view.song = view.song_offset;
-                    self.prefetch.selection_changed(Instant::now());
                 }
             }
             MouseAction::PageArtistShelf { shelf, offset, visible } if self.view == View::Artist && visible > 0 => {
@@ -400,13 +392,11 @@ impl App {
                     view.scroll.resize(page.shelves.len(), 0);
                     view.scroll[shelf] = offset.min(row.cards.len().saturating_sub(visible));
                     view.card = view.scroll[shelf];
-                    self.prefetch.selection_changed(Instant::now());
                 }
             }
             MouseAction::PlayTrack(index) if self.view == View::Tracks => {
                 if index < self.result_count() {
                     self.selected = index;
-                    self.prefetch.selection_changed(Instant::now());
                     self.play_selected();
                 }
             }
@@ -503,7 +493,6 @@ impl App {
             MouseAction::SelectTrack(index) if self.view == View::Tracks => {
                 if index < self.result_count() {
                     self.selected = index;
-                    self.prefetch.selection_changed(Instant::now());
                 }
             }
             MouseAction::OpenTab(tab) => {

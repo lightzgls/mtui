@@ -1,6 +1,5 @@
 //! Search input, result selection, and request dispatch.
 
-use std::time::Instant;
 
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -84,7 +83,6 @@ impl App {
 
 
     pub(in crate::app) fn handle_browse_key(&mut self, key: KeyEvent) -> Result<()> {
-        let was_selected = self.selected;
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('/') | KeyCode::Char('i') => self.begin_search(),
@@ -130,11 +128,6 @@ impl App {
             KeyCode::Esc if !self.history.is_empty() => self.go_back(),
             KeyCode::Esc | KeyCode::Char('H') => self.go_home(),
             _ => {}
-        }
-        // Restarting the debounce here rather than in each movement arm catches
-        // every path that moves the cursor, including ones added later.
-        if self.selected != was_selected {
-            self.prefetch.selection_changed(Instant::now());
         }
         Ok(())
     }
