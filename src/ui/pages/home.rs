@@ -13,7 +13,7 @@ use crate::source::cover::Cover;
 use crate::source::catalog::home::Shelf;
 use crate::ui::{MIN_HOME_WIDTH, paging, shell};
 use crate::ui::cards::{
-    NO_ART, ShelfCursor, ShelfLayout, Tiles, card_size, heading_line, plan_tile_image, render_card,
+    NO_ART, ShelfCursor, ShelfLayout, Tiles, card_size, heading_line, plan_tile_image, render_home_card,
     render_tile_blocks, shelf_height, shelf_layouts,
 };
 use crate::ui::mouse::{MouseMap, MouseTarget};
@@ -119,7 +119,7 @@ pub(in crate::ui) fn render_shelf(
         let Some(card) = shelf.cards.get(index) else {
             break;
         };
-        render_card(
+        render_home_card(
             frame,
             card,
             layout.card_rect(slot),

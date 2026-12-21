@@ -251,7 +251,11 @@ pub(super) fn heading_line(shelf: &Shelf, cursor: ShelfCursor, width: usize) -> 
 /// nowhere to put a picture, which is also what a card falls back to when the
 /// window is too small to give it one.
 pub(super) fn render_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: &mut Tiles) {
-    let _ = draw_card(frame, card, area, selected, tiles);
+    let _ = draw_card(frame, card, area, selected, tiles, true);
+}
+
+pub(super) fn render_home_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: &mut Tiles) {
+    let _ = draw_card(frame, card, area, selected, tiles, false);
 }
 
 /// Only complete, literal artist names become links; other metadata stays plain.
@@ -320,7 +324,7 @@ fn artist_matches<'a>(
 }
 
 pub(super) fn render_card_artist_link(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: &mut Tiles, artist: Option<&ArtistRef>, additional: &[ArtistRef]) -> Vec<(usize, Rect)> {
-    let Some(text) = draw_card(frame, card, area, selected, tiles) else { return Vec::new(); };
+    let Some(text) = draw_card(frame, card, area, selected, tiles, true) else { return Vec::new(); };
     if text.height < 2 { return Vec::new(); }
     let room = text.width.saturating_sub(1);
     let start = if tiles.shape == CardShape::Text {
@@ -345,7 +349,7 @@ pub(super) fn render_card_artist_link(frame: &mut Frame, card: &Card, area: Rect
         }).collect()
 }
 
-pub(super) fn draw_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: &mut Tiles) -> Option<Rect> {
+fn draw_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: &mut Tiles, show_download: bool) -> Option<Rect> {
     let shape = tiles.shape;
     let art_key = card.art_key().to_string();
     let picture_cols = |rows: u16| {
@@ -460,16 +464,13 @@ pub(super) fn draw_card(frame: &mut Frame, card: &Card, area: Rect, selected: bo
     if text.width == 0 || text.height == 0 {
         return None;
     }
-    frame.render_widget(
-        Paragraph::new(card_lines(
-            card,
-            text.width as usize,
-            selected,
-            accent,
-            shape,
-        )),
-        text,
-    );
+    let mut lines = card_lines(card, text.width as usize, selected, accent, shape);
+    if show_download && card.is_playable() && tiles.art.downloaded.contains(&art_key)
+        && let Some(badge) = lines.last_mut()
+    {
+        *badge = Line::from(Span::styled(" Downloaded", Style::default().fg(accent)));
+    }
+    frame.render_widget(Paragraph::new(lines), text);
     Some(text.intersection(area))
 }
 
