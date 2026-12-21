@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::app::{App, MouseAction};
-use crate::app::controls::preferences::{Picker, SettingRow, State};
+use crate::app::controls::preferences::{CAN_BROWSE, Picker, SettingRow, State};
 use crate::ui::mouse::{MouseMap, MouseTarget};
 use crate::ui::palette::ambient;
 use crate::ui::text::{bounded_wrap, centred_offset, display_width, padded, truncate};
@@ -34,6 +34,70 @@ pub(super) fn draw(
     accent: Color,
     mouse: &mut MouseMap,
 ) {
+    if let Some(editor) = &state.folder {
+        let dialog = dialog::render(frame, Chrome {
+            title: "Download folder",
+            width: 80,
+            height: 12,
+            close_label: "Back",
+            close: MouseAction::CloseSettings,
+            outside: MouseAction::CloseSettings,
+        }, mouse);
+        let [_, body, _] = Layout::horizontal([
+            Constraint::Length(2), Constraint::Min(0), Constraint::Length(2),
+        ]).areas(dialog.body);
+        let [field, detail] = Layout::vertical([
+            Constraint::Length(1), Constraint::Min(0),
+        ]).areas(body);
+        let waiting = editor.chooser.is_some();
+        let [field, _, browse] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(u16::from(CAN_BROWSE)),
+            Constraint::Length(if CAN_BROWSE { 10 } else { 0 }),
+        ]).areas(field);
+        if !browse.is_empty() {
+            let label = if waiting { " Opening… " } else { "  Browse  " };
+            frame.render_widget(Paragraph::new(label).style(
+                Style::default().fg(accent).bg(Color::Rgb(45, 45, 45)).add_modifier(Modifier::BOLD)
+            ), browse);
+            if !waiting {
+                mouse.targets.push(MouseTarget::Area(browse, MouseAction::BrowseDownloadFolder));
+            }
+        }
+        if !field.is_empty() {
+            let (path, caret) = crate::ui::shell::visible_query(
+                &editor.text, editor.cursor, usize::from(field.width - 1),
+            );
+            let line = if editor.text.is_empty() {
+                Span::styled("Automatic", Style::default().fg(Color::DarkGray))
+            } else {
+                Span::styled(path, Style::default().fg(Color::White))
+            };
+            frame.render_widget(Paragraph::new(line).style(Style::default().bg(Color::Rgb(38, 38, 38))), field);
+            if !waiting { frame.set_cursor_position((field.x + caret as u16, field.y)); }
+        }
+        let hint = match &state.notice {
+            Some((message, _)) => Span::styled(message.clone(), Style::default().fg(Color::Red)),
+            None if waiting => Span::raw("Choose a folder or cancel in the desktop dialog."),
+            None if CAN_BROWSE => Span::raw("Browse or type a path, then save. Leave blank for automatic."),
+            None => Span::raw("Enter a full path or leave blank for automatic. Existing files stay put."),
+        };
+        frame.render_widget(Paragraph::new(vec![
+            Line::default(), Line::from(hint),
+            Line::from(format!("Automatic  {}", editor.default_path)),
+        ]).style(Style::default().fg(Color::Gray)).wrap(ratatui::widgets::Wrap { trim: false }), detail);
+        let [save, keys] = Layout::horizontal([Constraint::Length(8), Constraint::Min(0)]).areas(dialog.footer);
+        frame.render_widget(Paragraph::new("  Save  ").style(Style::default().fg(Color::Black)
+            .bg(if waiting { Color::DarkGray } else { accent })), save);
+        if waiting { return; }
+        mouse.targets.push(MouseTarget::Area(save, MouseAction::SaveDownloadFolder));
+        if mouse.show_key_hints() {
+            let hints = if CAN_BROWSE { "  Ctrl+B Browse   Enter Save   Ctrl+U Clear   Esc Cancel" }
+                else { "  Enter Save   Ctrl+U Clear   Esc Cancel" };
+            frame.render_widget(Paragraph::new(hints).style(Style::default().fg(Color::Gray)), keys);
+        }
+        return;
+    }
     if let Some(picker) = &state.picker {
         draw_picker(frame, picker, accent, mouse);
         return;
@@ -343,6 +407,7 @@ mod tests {
                 "Off",
                 "On",
                 "Off",
+                "Automatic",
                 "v0.10.0 · Check",
                 "Native console",
             ])
@@ -385,6 +450,36 @@ mod tests {
     }
 
     #[test]
+    fn folder_editor_keeps_the_caret_and_save_action_visible() {
+        let text = format!("~/{}Nhạc", "long folder/".repeat(8));
+        let state = State {
+            folder: Some(crate::app::controls::preferences::FolderEditor {
+                chooser: None,
+                cursor: text.len(),
+                text,
+                default_path: "~/Music/MTUI".into(),
+            }),
+            ..Default::default()
+        };
+        for width in [32, 80] {
+            let (buf, mouse) = drawn(&state, width, 14);
+            let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+            assert!(text.contains("Nhạc"));
+            if CAN_BROWSE {
+                assert!(text.contains("Browse"));
+                assert!(mouse.targets.iter().any(|target| matches!(target,
+                    MouseTarget::Area(rect, MouseAction::BrowseDownloadFolder)
+                        if mouse.action_at(rect.x + 2, rect.y) == Some(MouseAction::BrowseDownloadFolder)
+                )));
+            }
+            assert!(text.contains("Save"));
+            assert!(mouse.targets.iter().any(|target| matches!(target,
+                MouseTarget::Area(rect, MouseAction::SaveDownloadFolder) if !rect.is_empty()
+            )));
+        }
+    }
+
+    #[test]
     fn settings_show_all_preferences_and_updates_in_their_groups() {
         let (buf, mouse) = drawn(&State::default(), 100, 36);
         crate::ui::preview_buffer("settings-updates", &buf);
@@ -397,6 +492,7 @@ mod tests {
             "Updates",
             "Audio output",
             "Precision volume",
+            "Download folder",
             "Cover style",
             "Artwork display",
             "Discord presence",

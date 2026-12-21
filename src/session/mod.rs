@@ -315,7 +315,7 @@ fn sign_in_command(executable: &Path, profile: &Path) -> Result<std::process::Co
 }
 
 #[cfg(not(windows))]
-fn helper_path(executable: &Path) -> PathBuf {
+pub(crate) fn helper_path(executable: &Path) -> PathBuf {
     executable.with_file_name(format!("{HELPER_NAME}{}", std::env::consts::EXE_SUFFIX))
 }
 

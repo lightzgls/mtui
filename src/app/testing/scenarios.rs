@@ -35,11 +35,162 @@ pub(in crate::app) fn fixture() -> (App, TestDriver, Receiver<Request>) {
         player, source, Graphics::blocks(), config::Settings::default(),
         Vec::new(), Presence::for_test(),
     );
+    app.request_home();
     app.home_pending = false;
     app.view = View::Tracks;
     app.results = (0..4).map(track).collect();
     requests.try_iter().for_each(drop);
     (app, driver, requests)
+}
+
+// Run settings writes in a child so parallel tests keep their own environment.
+fn isolated_config(test: &str) -> Option<std::path::PathBuf> {
+    const CHILD: &str = "MTUI_TEST_CONFIG_ROOT";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, root.path())
+            .env("APPDATA", root.path())
+            .env("XDG_CONFIG_HOME", root.path())
+            .env("HOME", root.path())
+            .env("USERPROFILE", root.path())
+            .env_remove("MTUI_MUSIC_DIR")
+            .env_remove("XDG_MUSIC_DIR")
+            .arg(test)
+            .status().unwrap();
+        assert!(status.success());
+        return None;
+    }
+    let root = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
+    assert_eq!(config::dir().unwrap(), root.join("mtui"));
+    Some(root)
+}
+
+#[test]
+fn folder_picker_preserves_drafts_and_waits_for_save() {
+    let (mut app, _driver, _requests) = fixture();
+    app.overlay = Overlay::Settings;
+    app.preferences.folder = Some(preferences::FolderEditor {
+        text: "draft".into(),
+        cursor: 2,
+        default_path: String::new(),
+        chooser: None,
+    });
+    if preferences::CAN_BROWSE {
+        assert_eq!(
+            app.preferences.key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)),
+            Some(preferences::Intent::BrowseFolder)
+        );
+    }
+    for selected in [None, Some("My Music/Việt Nam")] {
+        app.preferences.folder.as_mut().unwrap().chooser =
+            Some(std::thread::spawn(move || Ok(selected.map(Into::into))));
+        app.handle_mouse_action(MouseAction::SaveDownloadFolder).unwrap();
+        let start = Instant::now();
+        while !app.poll_folder_chooser() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        let editor = app.preferences.folder.as_ref().unwrap();
+        assert_eq!(editor.text, selected.unwrap_or("draft"));
+        assert_eq!(editor.cursor, selected.map_or(2, str::len));
+        assert!(app.download_dir.is_none());
+        assert!(!app.scanning_music());
+    }
+}
+
+#[test]
+fn download_folder_saves_rescans_and_resets() {
+    let Some(root) = isolated_config("download_folder_saves_rescans_and_resets") else { return };
+    let (mut app, _driver, _requests) = fixture();
+    app.overlay = Overlay::Settings;
+    app.preferences.selected = preferences::Setting::DownloadFolder.index();
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    app.handle_key(enter).unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)).unwrap();
+    app.handle_key(enter).unwrap();
+    assert!(matches!(app.preferences.notice, Some((_, true))));
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+    assert!(app.preferences.folder.is_none());
+    assert!(app.download_dir.is_none());
+
+    let folder = root.join("Nhạc offline");
+    std::fs::create_dir(&folder).unwrap();
+    let song = folder.join("MTUI - Test [abcdefghijk].mp3");
+    std::fs::write(&song, b"fixture").unwrap();
+    app.handle_key(enter).unwrap();
+    for ch in folder.to_str().unwrap().chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+    }
+    app.handle_mouse_action(MouseAction::SaveDownloadFolder).unwrap();
+    assert!(app.preferences.folder.is_none());
+    assert!(app.scanning_music());
+    let start = Instant::now();
+    while app.scanning_music() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        app.poll_downloads();
+        std::thread::yield_now();
+    }
+    assert!(app.saved_song("abcdefghijk").is_some());
+    app.set_volume(0.25);
+    app.flush_volume();
+    let saved = config::Settings::load();
+    assert_eq!(saved.volume, 0.25);
+    assert_eq!(saved.download_dir.as_ref(), Some(&folder));
+
+    app.handle_key(enter).unwrap();
+    app.handle_key(clear).unwrap();
+    app.handle_key(enter).unwrap();
+    assert!(config::Settings::load().download_dir.is_none());
+    assert!(app.saved_song("abcdefghijk").is_none());
+    assert!(song.is_file());
+}
+
+#[test]
+fn startup_restores_saved_session_before_home() {
+    let Some(_) = isolated_config("startup_restores_saved_session_before_home") else { return };
+    let launch = || {
+        let (player, _driver) = Player::for_test();
+        let (source, requests) = SourceWorker::for_test();
+        let mut app = App::with_services(
+            player, source, Graphics::blocks(), config::Settings::default(),
+            Vec::new(), Presence::for_test(),
+        );
+        app.start_home();
+        app.tick_session();
+        (app, requests)
+    };
+    let (_, guest) = launch();
+    assert!(matches!(guest.try_recv(), Ok(Request::PersonalHome { .. })));
+
+    std::fs::create_dir_all(config::dir().unwrap().join("webview")).unwrap();
+    config::Import {
+        browser: "MTUI WebView2".into(),
+        header: "SAPISID=fixture".into(),
+        at: crate::source::sapisid::unix_now(),
+    }.save().unwrap();
+    let (mut app, requests) = launch();
+    let startup: Vec<_> = requests.try_iter().collect();
+    assert!(!startup.iter().any(|r| matches!(r, Request::PersonalHome { .. })),
+        "Home raced ahead of saved session restoration");
+    assert!(startup.iter().any(|r| matches!(r, Request::RenewMusicSession)));
+    assert!(app.home_pending);
+    app.apply(Response::SessionRenewed {
+        generation: app.source.session_generation(), result: Ok(()),
+    });
+    assert!(requests.try_iter().any(|r| matches!(r, Request::PersonalHome { .. })));
+
+    // A recent success permits a fresh launch, a failure keeps its cooldown.
+    let (mut app, requests) = launch();
+    assert!(matches!(requests.try_recv(), Ok(Request::RenewMusicSession)));
+    app.apply(Response::SessionRenewed {
+        generation: app.source.session_generation(),
+        result: Err(crate::session::RenewalFailure::Temporary("offline".into())),
+    });
+    assert!(matches!(requests.try_recv(), Ok(Request::PersonalHome { .. })));
+    let (_, cooldown) = launch();
+    assert!(matches!(cooldown.try_recv(), Ok(Request::PersonalHome { .. })));
 }
 
 fn track(index: usize) -> Track {

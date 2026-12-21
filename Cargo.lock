@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "mtui"
-version = "0.11.11"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2059,9 +2059,11 @@ dependencies = [
  "crossterm",
  "dbus",
  "dbus-crossroads",
+ "dirs",
  "flate2",
  "form_urlencoded",
  "futures-util",
+ "gtk",
  "jpeg-decoder",
  "libc",
  "lofty",

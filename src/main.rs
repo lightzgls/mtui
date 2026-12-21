@@ -607,17 +607,7 @@ fn sync_foreground_tray(app: &mut App, tray: &mut Option<Tray>) {
                 diagnostics::error("tray", &format!("could not create icon: {err:#}"));
                 app.start_in_tray = false;
                 app.status = format!("could not create the tray icon: {err:#}");
-                if let Err(save) = (config::Settings {
-            terminal_host: app.terminal_host,
-                    start_in_tray: false,
-                    tray_click_pauses: app.tray_click_pauses,
-                    precision_volume: app.precision_volume,
-                    show_key_hints: app.show_key_hints,
-                    cover_style: app.cover_style(),
-                    image_renderer: app.image_renderer(),
-                    volume: app.snapshot().volume,
-                    output_device: app.output_device_id().map(str::to_string),
-                })
+                if let Err(save) = (config::Settings { start_in_tray: false, ..app.current_settings() })
                 .save()
                 {
                     app.status
@@ -641,17 +631,7 @@ fn sync_foreground_tray(app: &mut App, tray: &mut Option<Tray>) {
         app.status = format!("could not show the tray icon: {err:#}");
         icon.hide();
         *tray = None;
-        if let Err(save) = (config::Settings {
-            terminal_host: app.terminal_host,
-            start_in_tray: false,
-            tray_click_pauses: app.tray_click_pauses,
-            precision_volume: app.precision_volume,
-            show_key_hints: app.show_key_hints,
-            cover_style: app.cover_style(),
-            image_renderer: app.image_renderer(),
-            volume: app.snapshot().volume,
-            output_device: app.output_device_id().map(str::to_string),
-        })
+        if let Err(save) = (config::Settings { start_in_tray: false, ..app.current_settings() })
         .save()
         {
             app.status

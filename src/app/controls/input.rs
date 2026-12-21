@@ -116,6 +116,8 @@ pub enum MouseAction {
     IgnoreOverlay,
     ActivateSetting(preferences::Setting),
     ChooseSetting(usize),
+    SaveDownloadFolder,
+    BrowseDownloadFolder,
     CloseSettings,
 }
 
@@ -245,6 +247,8 @@ impl App {
         if self.handle_player_dialog_mouse(action) { return Ok(()); }
         if matches!(self.overlay, Overlay::Settings) {
             let intent = match action {
+                MouseAction::SaveDownloadFolder => Some(preferences::Intent::SaveFolder),
+                MouseAction::BrowseDownloadFolder => Some(preferences::Intent::BrowseFolder),
                 MouseAction::ActivateSetting(setting) if self.preferences.picker.is_none() => Some(preferences::Intent::Activate(setting)),
                 MouseAction::ChooseSetting(index) => self.preferences.choose(index),
                 MouseAction::CloseSettings if self.preferences.picker.is_some() => {

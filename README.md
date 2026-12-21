@@ -63,7 +63,7 @@ Measurements from v0.11.4: a fresh Windows 11 setup downloads about **90 MB** in
 
 Search and playback work without an account. Press **M** or open **Menu → Account & Sessions** to sign in for personalized Home and radio queues, playlists, likes, and listening-history sync. YouTube account history must be enabled for history writes.
 
-Sign in once; MTUI maintains the saved session automatically, including in the tray. It renews every 48 hours and recovers early after authentication failures. Temporary failures retry quietly; a sign-in window appears only when Google requires verification.
+MTUI silently refreshes your saved browser session before loading Home at startup. It renews every 48 hours while running, including in the tray, and recovers early after authentication failures. Temporary failures retry quietly with a cooldown. A sign-in window appears only when Google requires verification.
 
 Settings and sessions live in `%APPDATA%\mtui` on Windows, or `$XDG_CONFIG_HOME/mtui` (default `~/.config/mtui`) on Linux/macOS. Downloaded tools are kept separately in `%LOCALAPPDATA%\mtui` or `$XDG_CACHE_HOME/mtui` (default `~/.cache/mtui`). Upgrades preserve your data. See the [usage guide](docs/usage.md) for setup and platform details.
 

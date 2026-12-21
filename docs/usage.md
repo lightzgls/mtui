@@ -77,7 +77,7 @@ less install.sh
 bash install.sh
 ```
 
-Options: `bash install.sh --version 0.11.11` pins a stable release;
+Options: `bash install.sh --version 0.12.0` pins a stable release;
 `--yes` accepts package-manager confirmations, including Arch system updates;
 `--skip-deps` only works when
 all runtime libraries are already available. Other glibc distributions can use
@@ -136,7 +136,7 @@ mtui
 APT installs any missing runtime libraries, including WebKitGTK for sign-in.
 The package also adds a terminal launcher to your desktop's application menu.
 Upgrade by installing the newer `.deb` the same way, then restart MTUI.
-The v0.11.11 package has Debian version `0.11.11-1`, which upgrades earlier
+The v0.12.0 package has Debian version `0.12.0-1`, which upgrades earlier
 MTUI packages.
 Run `mtui-uninstall` to remove the package and all local MTUI data. Using
 `sudo apt remove mtui` alone removes the package while leaving user data.
@@ -524,9 +524,10 @@ the selected setting's detail in narrower terminals. Unavailable controls are di
 | Discord presence | Yes, Discord must be running | Yes, Discord must be running |
 | Keep tray icon visible | Yes | No |
 | Click tray icon to pause / resume | Yes | No |
+| Download folder | Yes | Yes |
 | Updates | Yes | Yes, writable installation |
 
-Playback, appearance, and Discord are also available on macOS.
+Playback, appearance, the download folder, and Discord are also available on macOS.
 In-app updates are currently Windows/Linux only; macOS updates manually.
 
 ### Windows Tray
@@ -655,7 +656,21 @@ an ID3 SYLT frame. Other players vary in their support for embedded timing.
 Open **Library → Offline**, **Menu → Offline music** or run `mtui --local` to start on the local
 list. Background networking can still occur. Put MP3, FLAC, PCM WAV or AAC
 M4A files directly in `~/Music/MTUI` (Windows `%USERPROFILE%\Music\MTUI`).
-Set `MTUI_MUSIC_DIR` before launch to change the folder. Press `r` to rescan.
+Open **Settings → App → Download folder**. On Windows and Linux desktops,
+click **Browse** or press **Ctrl+B** to pick a folder. Canceling the picker
+keeps your draft. You can also type an absolute path or a path starting
+with `~/`. Press Enter or click **Save** to apply the change.
+MTUI creates the folder if needed and rescans it immediately. Existing files
+stay in their original folder. Press Esc to cancel, or Ctrl+U then Enter to
+restore the automatic location.
+
+On Linux, the automatic location is the `MTUI` subfolder of your XDG music directory for
+downloads and offline playback. It checks an absolute `XDG_MUSIC_DIR`
+environment variable first, then `user-dirs.dirs` in `$XDG_CONFIG_HOME`
+(normally `~/.config`), and falls back to `~/Music/MTUI`.
+Set `MTUI_MUSIC_DIR` before launch to override the entire path on any platform.
+Unset this variable and restart MTUI to edit the folder in Settings.
+Press `r` to rescan.
 Subfolders are skipped. Keep the video ID in MTUI filenames so the app can
 match offline plays to online history and use local audio when available.
 Personal files use the `Artist - Title` naming convention. Local plays stay

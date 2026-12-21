@@ -7,13 +7,56 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 fn directory() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("MTUI_MUSIC_DIR").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(dir));
+    if let Some(dir) = directory_override() {
+        return Ok(dir);
+    }
+    if let Some(dir) = crate::runtime::config::Settings::load().download_dir.filter(|p| p.is_absolute()) {
+        return Ok(dir);
+    }
+    default_directory()
+}
+
+pub(crate) fn directory_override() -> Option<PathBuf> {
+    std::env::var_os("MTUI_MUSIC_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+pub(crate) fn default_directory() -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(music) = std::env::var_os("XDG_MUSIC_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(dirs::audio_dir)
+    {
+        return Ok(music.join("MTUI"));
     }
     Ok(std::env::home_dir()
         .context("Missing home directory")?
         .join("Music")
         .join("MTUI"))
+}
+
+pub(crate) fn validate_directory(input: &str) -> Result<Option<PathBuf>> {
+    let input = input.trim();
+    let custom = if input.is_empty() {
+        None
+    } else {
+        let path = Path::new(input);
+        let path = if let Ok(rest) = path.strip_prefix("~") {
+            std::env::home_dir().context("Missing home directory")?.join(rest)
+        } else {
+            path.to_owned()
+        };
+        anyhow::ensure!(path.is_absolute(), "Enter an absolute path or a path starting with ~/.");
+        Some(path)
+    };
+    let dir = match &custom {
+        Some(path) => path.clone(),
+        None => default_directory()?,
+    };
+    std::fs::create_dir_all(&dir).context("Could not create the folder")?;
+    std::fs::read_dir(&dir).context("Could not read the folder")?;
+    tempfile::tempfile_in(&dir).context("Could not write to the folder")?;
+    Ok(custom)
 }
 
 fn files(root: &Path) -> Result<impl Iterator<Item = (String, PathBuf)>> {

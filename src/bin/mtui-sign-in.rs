@@ -14,9 +14,37 @@ const SILENT_ARG: &str = "--silent-session-renewal";
 const PROFILE_ARG: &str = "--profile";
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--choose-folder")) {
+        return choose_folder();
+    }
     let (profile, recover, silent) = arguments()?;
     let header = session_helper::run(profile, recover, silent)?;
     println!("{header}");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn choose_folder() -> Result<()> {
+    use gtk::prelude::*;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+
+    gtk::init().context("Cannot open the desktop display")?;
+    let dialog = gtk::FileChooserNative::new(
+        Some("Download folder"),
+        None::<&gtk::Window>,
+        gtk::FileChooserAction::SelectFolder,
+        Some("Select folder"),
+        Some("Cancel"),
+    );
+    if let Some(path) = std::env::args_os().nth(2) {
+        dialog.set_current_folder(PathBuf::from(path));
+    }
+    if dialog.run() == gtk::ResponseType::Accept {
+        let path = dialog.filename().context("Choose a local folder")?;
+        std::io::stdout().write_all(path.as_os_str().as_bytes())?;
+    }
     Ok(())
 }
 

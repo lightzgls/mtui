@@ -350,6 +350,7 @@ impl CoverStyle {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub download_dir: Option<PathBuf>,
     pub terminal_host: TerminalHost,
     pub start_in_tray: bool,
     /// Left-clicking the tray icon toggles pause instead of opening MTUI.
@@ -370,6 +371,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            download_dir: None,
             terminal_host: TerminalHost::Native,
             start_in_tray: false,
             tray_click_pauses: false,
@@ -621,6 +623,7 @@ mod tests {
     #[test]
     fn the_tray_preference_round_trips() {
         let body = serde_json::to_string(&Settings {
+            download_dir: Some(PathBuf::from("Music/Offline")),
             terminal_host: TerminalHost::WindowsTerminal,
             start_in_tray: true,
             tray_click_pauses: true,
@@ -635,6 +638,7 @@ mod tests {
         assert!(body.contains("tray_click_pauses"));
         assert!(!body.contains("tray_click_stops"));
         let settings: Settings = serde_json::from_str(&body).unwrap();
+        assert_eq!(settings.download_dir.as_deref(), Some(Path::new("Music/Offline")));
         assert!(settings.start_in_tray);
         assert!(settings.tray_click_pauses);
         assert!(settings.precision_volume);

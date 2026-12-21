@@ -209,6 +209,7 @@ pub struct App {
     menu: Option<Menu>,
     /// Settings selection, choice picker, and return navigation.
     preferences: preferences::State,
+    download_dir: Option<std::path::PathBuf>,
     updater: crate::runtime::update::State,
     /// What is playing and the page around it. `None` before the first play and
     /// after a stop -- there is no player page for silence.
@@ -271,6 +272,11 @@ impl App {
         };
         let presence = Presence::spawn(config::Discord::application_id(), config::Presence::load());
         let mut app = Self::with_services(player, source, graphics, settings, output_devices, presence);
+        if start_local() {
+            app.open_music_list(true);
+        } else {
+            app.start_home();
+        }
         if !app.scanning_music() { app.scan_music(); }
         app
     }
@@ -354,6 +360,7 @@ impl App {
             overlay: Overlay::None,
             menu: None,
             preferences: preferences::State::default(),
+            download_dir: settings.download_dir,
             now: None,
             playback: PlaybackState::default(),
             back_to: View::Home,
@@ -372,15 +379,7 @@ impl App {
             source,
         };
 
-        // Fired before the first frame. It is one HTTPS round trip on a thread
-        // that has nothing else to do at launch, and the pane it fills is the
-        // whole of what the user is looking at.
         app.sync_art_resolution(app.cover_edge());
-        if start_local() {
-            app.open_music_list(true);
-        } else {
-            app.request_home();
-        }
         app
     }
 

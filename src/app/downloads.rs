@@ -42,6 +42,17 @@ pub(super) struct Downloads {
 }
 
 impl App {
+    pub(super) fn switch_download_folder(&mut self) {
+        self.downloads.saved.clear();
+        self.downloads.bytes = 0;
+        self.downloads.offline_covers = None;
+        self.art.downloaded.clear();
+        if let Some(now) = self.now.as_mut() {
+            now.downloaded = false;
+        }
+        self.scan_music();
+    }
+
     pub(super) fn download_selection(&self) -> Option<Track> {
         let track = if self.view == View::Playing && self.now.as_ref()?.tab == Tab::UpNext {
             let now = self.now.as_ref()?;

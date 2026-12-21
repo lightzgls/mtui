@@ -152,17 +152,7 @@ impl App {
                 PlayerEvent::OutputChanged { id, name } => {
                     self.output_device = id;
                     self.refresh_output_devices();
-                    let settings = config::Settings {
-            terminal_host: self.terminal_host,
-                        start_in_tray: self.start_in_tray,
-                        tray_click_pauses: self.tray_click_pauses,
-                        precision_volume: self.precision_volume,
-                        show_key_hints: self.show_key_hints,
-                        cover_style: self.cover_style,
-                        image_renderer: self.image_renderer,
-                        volume: self.snapshot().volume,
-                        output_device: self.output_device.clone(),
-                    };
+                    let settings = self.current_settings();
                     self.status = match settings.save() {
                         Ok(()) => format!("audio output set to {name}"),
                         Err(error) => {
@@ -1197,13 +1187,7 @@ impl App {
 
     pub(super) fn flush_volume(&mut self) {
         let Some((_, volume)) = self.volume_save.take() else { return; };
-        let settings = config::Settings {
-            terminal_host: self.terminal_host, start_in_tray: self.start_in_tray,
-            tray_click_pauses: self.tray_click_pauses,
-            precision_volume: self.precision_volume,
-            show_key_hints: self.show_key_hints,
-            cover_style: self.cover_style,
-            image_renderer: self.image_renderer, volume, output_device: self.output_device.clone() };
+        let settings = config::Settings { volume, ..self.current_settings() };
         if let Err(error) = settings.save() {
             crate::runtime::diagnostics::error("config", &format!("could not save volume: {error:#}"));
             self.status = "Could not save the volume setting.".into();

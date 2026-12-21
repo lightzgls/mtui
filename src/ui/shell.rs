@@ -325,7 +325,7 @@ pub(super) fn render_header(
 
 /// Keep the actual caret in a long query visible, without splitting a CJK glyph
 /// or a composed emoji as the search field narrows.
-fn visible_query(query: &str, cursor: usize, room: usize) -> (String, usize) {
+pub(super) fn visible_query(query: &str, cursor: usize, room: usize) -> (String, usize) {
     let cursor = query.grapheme_indices(true).map(|(at, _)| at).chain(std::iter::once(query.len()))
         .take_while(|at| *at <= cursor).last().unwrap_or(0);
     let mut used = 0;

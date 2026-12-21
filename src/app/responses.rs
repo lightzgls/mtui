@@ -34,6 +34,7 @@ impl App {
     /// the first would leave the other a frame stale.
     pub fn poll_source(&mut self) -> bool {
         let mut changed = self.poll_downloads();
+        changed |= self.poll_folder_chooser();
         self.poll_update();
         if self.volume_save.is_some_and(|(at, _)| at.elapsed() >= Duration::from_millis(250)) {
             self.flush_volume();

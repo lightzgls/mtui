@@ -3,6 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::runtime::config;
+use crate::source::local;
 use crate::runtime::config::{CoverStyle, ImageRenderer};
 use crate::player::{Command, OutputDevice};
 
@@ -20,12 +21,13 @@ pub enum Setting {
     Discord,
     Tray,
     TrayClick,
+    DownloadFolder,
     Updates,
     Terminal,
 }
 
 impl Setting {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Output,
         Self::PrecisionVolume,
         Self::Cover,
@@ -34,6 +36,7 @@ impl Setting {
         Self::Discord,
         Self::Tray,
         Self::TrayClick,
+        Self::DownloadFolder,
         Self::Updates,
         Self::Terminal,
     ];
@@ -50,7 +53,7 @@ impl Setting {
             Self::Output | Self::PrecisionVolume => "Playback",
             Self::Cover | Self::Renderer | Self::KeyHints => "Appearance",
             Self::Discord | Self::Tray | Self::TrayClick => "Integrations",
-            Self::Updates | Self::Terminal => "App",
+            Self::DownloadFolder | Self::Updates | Self::Terminal => "App",
         }
     }
 
@@ -65,6 +68,7 @@ impl Setting {
             Self::Tray => "Keep tray icon visible",
             Self::TrayClick => "Click tray icon to pause / resume",
             Self::Updates => "Updates",
+            Self::DownloadFolder => "Download folder",
             Self::Terminal => "Open MTUI with",
         }
     }
@@ -80,6 +84,7 @@ impl Setting {
             Self::Tray => "Keep tray controls available while the terminal is open.",
             Self::TrayClick => "Left-click pauses or resumes the same song. Right-click and choose Show the player to open MTUI.",
             Self::Updates => "Check for new versions and install them here.",
+            Self::DownloadFolder => "Choose where to save downloads and scan for offline music. Existing files stay in their current folder.",
             Self::Terminal => "Choose the window used next time MTUI opens. Windows Terminal falls back to the native console if unavailable.",
         }
     }
@@ -137,14 +142,26 @@ pub struct Picker {
 
 #[derive(Default)]
 pub struct State {
+    pub folder: Option<FolderEditor>,
     pub selected: usize,
     pub picker: Option<Picker>,
     pub return_to_menu: bool,
     pub notice: Option<(String, bool)>,
 }
 
+pub struct FolderEditor {
+    pub text: String,
+    pub cursor: usize,
+    pub default_path: String,
+    pub chooser: Option<std::thread::JoinHandle<anyhow::Result<Option<std::path::PathBuf>>>>,
+}
+
+pub const CAN_BROWSE: bool = cfg!(any(windows, target_os = "linux"));
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    BrowseFolder,
+    SaveFolder,
     Activate(Setting),
     Step(Setting, bool),
     Apply(ChoiceValue),
@@ -157,12 +174,30 @@ impl State {
     }
 
     pub fn open(&mut self, return_to_menu: bool) {
+        self.folder = None;
         self.picker = None;
         self.notice = None;
         self.return_to_menu = return_to_menu;
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Option<Intent> {
+        if let Some(editor) = &mut self.folder {
+            if editor.chooser.is_some() && key.code != KeyCode::Esc {
+                return None;
+            }
+            match key.code {
+                KeyCode::Char('b') if CAN_BROWSE && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => {
+                    return Some(Intent::BrowseFolder);
+                }
+                KeyCode::Enter => return Some(Intent::SaveFolder),
+                KeyCode::Esc => self.folder = None,
+                _ => {
+                    crate::app::browse::search_input::edit(&mut editor.text, &mut editor.cursor, key);
+                }
+            }
+            self.notice = None;
+            return None;
+        }
         if let Some(picker) = self.picker.as_mut() {
             match key.code {
                 KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
@@ -246,6 +281,9 @@ impl App {
                     Setting::Tray => if self.start_in_tray { "On" } else { "Off" }.to_string(),
                     Setting::TrayClick => if self.tray_click_pauses { "On" } else { "Off" }.to_string(),
                     Setting::Updates => self.updater.label(),
+                    Setting::DownloadFolder => local::directory_override()
+                        .or_else(|| self.download_dir.clone())
+                        .map_or_else(|| "Automatic".into(), |p| p.display().to_string()),
                     Setting::Terminal => self.terminal_host.label().to_string(),
                 },
             })
@@ -284,7 +322,7 @@ impl App {
                 )
             })
             .collect(),
-            Setting::PrecisionVolume | Setting::KeyHints | Setting::Discord | Setting::Tray | Setting::TrayClick | Setting::Updates => Vec::new(),
+            Setting::PrecisionVolume | Setting::KeyHints | Setting::Discord | Setting::Tray | Setting::TrayClick | Setting::Updates | Setting::DownloadFolder => Vec::new(),
         };
         values
             .into_iter()
@@ -305,14 +343,7 @@ impl App {
     }
 
     fn set_terminal_host(&mut self, host: config::TerminalHost) {
-        let settings = config::Settings {
-            terminal_host: host, start_in_tray: self.start_in_tray,
-            tray_click_pauses: self.tray_click_pauses, precision_volume: self.precision_volume,
-            show_key_hints: self.show_key_hints, cover_style: self.cover_style,
-            image_renderer: self.image_renderer,
-            volume: self.volume_save.map_or_else(|| self.snapshot().volume, |(_, volume)| volume),
-            output_device: self.output_device.clone(),
-        };
+        let settings = config::Settings { terminal_host: host, ..self.current_settings() };
         match settings.save() {
             Ok(()) => {
                 self.terminal_host = host;
@@ -324,6 +355,39 @@ impl App {
 
     pub(in crate::app) fn handle_preferences_intent(&mut self, intent: Intent) {
         match intent {
+            Intent::Close if self.preferences.folder.is_some() => {
+                self.preferences.folder = None;
+                self.preferences.notice = None;
+            }
+            Intent::BrowseFolder => {
+                let Some(editor) = &mut self.preferences.folder else { return };
+                if !CAN_BROWSE || editor.chooser.is_some() { return; }
+                let initial = std::path::PathBuf::from(&editor.text);
+                let initial = if initial.is_absolute() { initial } else { editor.default_path.clone().into() };
+                self.preferences.notice = None;
+                match std::thread::Builder::new().name("mtui-folder".into())
+                    .spawn(move || crate::desktop::folder::choose(initial))
+                {
+                    Ok(job) => editor.chooser = Some(job),
+                    Err(error) => self.preferences.notice = Some((error.to_string(), true)),
+                }
+            }
+            Intent::SaveFolder => {
+                if let Some(editor) = &self.preferences.folder && editor.chooser.is_none() {
+                    match local::validate_directory(&editor.text).and_then(|download_dir| {
+                        config::Settings { download_dir: download_dir.clone(), ..self.current_settings() }.save()?;
+                        Ok(download_dir)
+                    }) {
+                        Ok(path) => {
+                            self.download_dir = path;
+                            self.preferences.folder = None;
+                            self.preferences.notice = Some(("Download folder saved. Rescanning offline music.".into(), false));
+                            self.switch_download_folder();
+                        }
+                        Err(error) => self.preferences.notice = Some((format!("{error:#}"), true)),
+                    }
+                }
+            }
             Intent::Close => {
                 self.overlay = Overlay::None;
                 if self.preferences.return_to_menu {
@@ -340,7 +404,9 @@ impl App {
             Intent::Activate(setting) if setting.enabled() => {
                 self.preferences.selected = setting.index();
                 self.preferences.notice = None;
-                if setting == Setting::Updates {
+                if setting == Setting::DownloadFolder {
+                    self.edit_download_folder();
+                } else if setting == Setting::Updates {
                     self.updater.activate();
                     self.update_notice();
                 } else if setting.is_toggle() {
@@ -380,6 +446,7 @@ impl App {
 
     fn change_setting(&mut self, setting: Setting, forward: bool) {
         match setting {
+            Setting::DownloadFolder => return self.edit_download_folder(),
             Setting::Output => self.cycle_audio_output(forward),
             Setting::PrecisionVolume => self.toggle_precision_volume(),
             Setting::Cover => self.cycle_cover_style(forward),
@@ -392,14 +459,7 @@ impl App {
             }
             Setting::KeyHints => {
                 let enabled = !self.show_key_hints;
-                let settings = crate::runtime::config::Settings {
-            terminal_host: self.terminal_host,
-                    start_in_tray: self.start_in_tray, tray_click_pauses: self.tray_click_pauses,
-                    precision_volume: self.precision_volume, show_key_hints: enabled,
-                    cover_style: self.cover_style, image_renderer: self.image_renderer,
-                    volume: self.volume_save.map_or_else(|| self.snapshot().volume, |(_, volume)| volume),
-                    output_device: self.output_device.clone(),
-                };
+                let settings = config::Settings { show_key_hints: enabled, ..self.current_settings() };
                 match settings.save() {
                     Ok(()) => {
                         self.show_key_hints = enabled;
@@ -476,18 +536,60 @@ pub(in crate::app) fn next_output_device(
 
 impl App {
 
-    pub fn cover_style(&self) -> CoverStyle {
-        self.cover_style
-    }
-
-
     pub fn image_renderer(&self) -> ImageRenderer {
         self.image_renderer
     }
 
 
-    pub fn output_device_id(&self) -> Option<&str> {
-        self.output_device.as_deref()
+    pub(in crate::app) fn poll_folder_chooser(&mut self) -> bool {
+        let Some(editor) = &mut self.preferences.folder else { return false };
+        if !editor.chooser.as_ref().is_some_and(|job| job.is_finished()) {
+            return false;
+        }
+        let result = editor.chooser.take().unwrap().join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("Folder chooser interrupted")));
+        match result {
+            Ok(Some(path)) => match path.into_os_string().into_string() {
+                Ok(text) if !text.chars().any(char::is_control) && text.trim() == text => {
+                    editor.cursor = text.len();
+                    editor.text = text;
+                }
+                _ => self.preferences.notice = Some(("This path cannot be displayed. Choose another folder.".into(), true)),
+            },
+            Ok(None) => {}
+            Err(error) => self.preferences.notice = Some((format!("{error:#}"), true)),
+        }
+        true
+    }
+
+    fn edit_download_folder(&mut self) {
+        if local::directory_override().is_some() {
+            self.preferences.notice = Some(("MTUI_MUSIC_DIR controls this folder. Unset it and restart MTUI to edit here.".into(), true));
+            return;
+        }
+        self.preferences.notice = None;
+        let text = self.download_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        self.preferences.folder = Some(FolderEditor {
+            chooser: None,
+            cursor: text.len(),
+            text,
+            default_path: local::default_directory().map(|p| p.display().to_string()).unwrap_or_default(),
+        });
+    }
+
+    pub(crate) fn current_settings(&self) -> config::Settings {
+        config::Settings {
+            download_dir: self.download_dir.clone(),
+            terminal_host: self.terminal_host,
+            start_in_tray: self.start_in_tray,
+            tray_click_pauses: self.tray_click_pauses,
+            precision_volume: self.precision_volume,
+            show_key_hints: self.show_key_hints,
+            cover_style: self.cover_style,
+            image_renderer: self.image_renderer,
+            volume: self.volume_save.map_or_else(|| self.snapshot().volume, |(_, volume)| volume),
+            output_device: self.output_device.clone(),
+        }
     }
 
 
@@ -528,17 +630,7 @@ impl App {
             return;
         }
         let enabled = !self.start_in_tray;
-        let settings = config::Settings {
-            terminal_host: self.terminal_host,
-            start_in_tray: enabled,
-            tray_click_pauses: self.tray_click_pauses,
-            precision_volume: self.precision_volume,
-            show_key_hints: self.show_key_hints,
-            cover_style: self.cover_style,
-            image_renderer: self.image_renderer,
-            volume: self.snapshot().volume,
-            output_device: self.output_device.clone(),
-        };
+        let settings = config::Settings { start_in_tray: enabled, ..self.current_settings() };
         match settings.save() {
             Ok(()) => {
                 self.start_in_tray = enabled;
@@ -562,17 +654,7 @@ impl App {
             return;
         }
         let enabled = !self.tray_click_pauses;
-        let settings = config::Settings {
-            terminal_host: self.terminal_host,
-            start_in_tray: self.start_in_tray,
-            tray_click_pauses: enabled,
-            precision_volume: self.precision_volume,
-            show_key_hints: self.show_key_hints,
-            cover_style: self.cover_style,
-            image_renderer: self.image_renderer,
-            volume: self.snapshot().volume,
-            output_device: self.output_device.clone(),
-        };
+        let settings = config::Settings { tray_click_pauses: enabled, ..self.current_settings() };
         match settings.save() {
             Ok(()) => {
                 self.tray_click_pauses = enabled;
@@ -592,17 +674,7 @@ impl App {
 
     pub(in crate::app) fn toggle_precision_volume(&mut self) {
         let enabled = !self.precision_volume;
-        let settings = config::Settings {
-            terminal_host: self.terminal_host,
-            start_in_tray: self.start_in_tray,
-            tray_click_pauses: self.tray_click_pauses,
-            precision_volume: enabled,
-            show_key_hints: self.show_key_hints,
-            cover_style: self.cover_style,
-            image_renderer: self.image_renderer,
-            volume: self.volume_save.map_or_else(|| self.snapshot().volume, |(_, volume)| volume),
-            output_device: self.output_device.clone(),
-        };
+        let settings = config::Settings { precision_volume: enabled, ..self.current_settings() };
         match settings.save() {
             Ok(()) => {
                 self.precision_volume = enabled;
@@ -629,17 +701,7 @@ impl App {
 
 
     pub(in crate::app) fn set_cover_style(&mut self, style: CoverStyle) {
-        let settings = config::Settings {
-            terminal_host: self.terminal_host,
-            start_in_tray: self.start_in_tray,
-            tray_click_pauses: self.tray_click_pauses,
-            precision_volume: self.precision_volume,
-            show_key_hints: self.show_key_hints,
-            cover_style: style,
-            image_renderer: self.image_renderer,
-            volume: self.snapshot().volume,
-            output_device: self.output_device.clone(),
-        };
+        let settings = config::Settings { cover_style: style, ..self.current_settings() };
         match settings.save() {
             Ok(()) => {
                 let previous_edge = self.cover_edge();
@@ -667,17 +729,7 @@ impl App {
 
 
     pub(in crate::app) fn set_image_renderer(&mut self, renderer: ImageRenderer) {
-        let settings = config::Settings {
-            terminal_host: self.terminal_host,
-            start_in_tray: self.start_in_tray,
-            tray_click_pauses: self.tray_click_pauses,
-            precision_volume: self.precision_volume,
-            show_key_hints: self.show_key_hints,
-            cover_style: self.cover_style,
-            image_renderer: renderer,
-            volume: self.snapshot().volume,
-            output_device: self.output_device.clone(),
-        };
+        let settings = config::Settings { image_renderer: renderer, ..self.current_settings() };
         match settings.save() {
             Ok(()) => {
                 let previous_edge = self.cover_edge();

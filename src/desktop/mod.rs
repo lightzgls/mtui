@@ -2,5 +2,6 @@
 
 pub(crate) mod clipboard;
 pub(crate) mod discord;
+pub(crate) mod folder;
 pub(crate) mod media;
 pub(crate) mod tray;

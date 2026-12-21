@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "mtui"
-version = "0.11.11"
+version = "0.12.0"
 default-run = "mtui"
 edition = "2024"
 description = "A terminal music player for YouTube Music, built to stay small in memory"
@@ -108,6 +108,9 @@ tao = { version = "0.36.0", features = ["rwh_06"] }
 wry = { version = "0.56.1", features = ["os-webview"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+dirs = "6"
+# The Linux desktop companion hosts the native folder chooser.
+gtk = "0.18.2"
 # Stream the verified release archive; never unpack paths or symlinks from it.
 tar = { version = "0.4.46", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
@@ -124,7 +127,7 @@ libc = "0.2"
 # This version is already used by the Windows audio backend.
 windows = { version = "0.62.2", features = [
     "Foundation", "Graphics_Imaging", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi",
-    "Win32_System_LibraryLoader", "Win32_System_WinRT",
+    "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_WinRT",
     "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 

@@ -59,6 +59,14 @@ impl Default for Renewal {
 
 impl Renewal {
     pub fn take_due(&mut self) -> bool {
+        self.take_attempt(false)
+    }
+
+    pub fn take_startup(&mut self) -> bool {
+        self.take_attempt(true)
+    }
+
+    fn take_attempt(&mut self, startup: bool) -> bool {
         let now = Instant::now();
         if now < self.next_check {
             return false;
@@ -78,7 +86,11 @@ impl Renewal {
             return false;
         }
         let at = super::sapisid::unix_now();
-        if !self.attempts.due(at, imported.at, self.expired) {
+        // A successful refresh in a previous process doesn't rule out stale
+        // cookies at launch. Keep persisted backoff for failed attempts.
+        if !(startup && self.attempts.failures == 0)
+            && !self.attempts.due(at, imported.at, self.expired || startup)
+        {
             return false;
         }
         // Record before spawning: a crash/relaunch must not start a tight loop.

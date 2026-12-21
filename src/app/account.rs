@@ -13,6 +13,7 @@ use crate::app::{App, Overlay, SignIn, View};
 enum SessionTask {
     #[default]
     Idle,
+    RestoringHome,
     Renewing,
     ManualSignIn,
     AutomaticSignIn,
@@ -40,6 +41,16 @@ impl App {
     }
 
 
+    pub(super) fn start_home(&mut self) {
+        // A recent cookie export can already yield a guest feed. Let the
+        // saved browser profile refresh it before the first Home request.
+        if self.session.renewal.take_startup() && self.queue_renewal(SessionTask::RestoringHome) {
+            self.home_pending = true;
+        } else {
+            self.request_home();
+        }
+    }
+
     /// The same loop runs in the tray. Only the slow policy check touches disk;
     /// browser startup and renewal remain on a separate, bounded worker.
     pub(super) fn tick_session(&mut self) {
@@ -53,12 +64,19 @@ impl App {
             || self.now.as_ref().is_some_and(|now| now.like_pending)
             || !self.session.renewal.take_due()
         { return; }
+        self.queue_renewal(SessionTask::Renewing);
+    }
+
+    fn queue_renewal(&mut self, task: SessionTask) -> bool {
         self.session.renewal_scope = Cookies::active_report_scope();
-        self.session.task = SessionTask::Renewing;
+        self.session.task = task;
         if self.source.send(Request::RenewMusicSession).is_err() {
             self.session.task = SessionTask::Idle;
+            self.session.renewal_scope = None;
             crate::runtime::diagnostics::warn("auth", "could not queue automatic session renewal");
+            return false;
         }
+        true
     }
 
 
@@ -111,7 +129,11 @@ impl App {
 
 
     pub(super) fn apply_session_renewal(&mut self, result: Result<(), RenewalFailure>) {
-        self.session.task = SessionTask::Idle;
+        let task = std::mem::take(&mut self.session.task);
+        if task == SessionTask::RestoringHome && result.is_err() {
+            // The cached cookies may still work when the helper is offline.
+            self.request_home();
+        }
         let previous_scope = self.session.renewal_scope.take();
         self.session.last_renewal = Some(match &result {
             Ok(()) => "succeeded",
