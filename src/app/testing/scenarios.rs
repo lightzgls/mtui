@@ -132,7 +132,7 @@ fn artist_more_failure_preserves_the_preview_and_late_answers_cannot_change_a_ne
 }
 
 #[test]
-fn adding_to_a_finite_artist_queue_keeps_its_original_tail_until_the_collection_limit() {
+fn adding_to_a_finite_artist_queue_keeps_its_original_tail_across_pages() {
     let mut now = NowPlaying::new(&track(0));
     now.queue = (0..80).map(track).collect();
     now.playing = Some(0);
@@ -141,7 +141,8 @@ fn adding_to_a_finite_artist_queue_keeps_its_original_tail_until_the_collection_
     assert_eq!(now.queue.len(), 81);
     assert!(now.queue.iter().any(|track| track.id == "song-79"));
     for i in 1000..1300 { now.insert_user_track(track(i), true); }
-    assert_eq!(now.queue.len(), crate::source::catalog::collection::MAX_TRACKS);
+    assert_eq!(now.queue.len(), 381);
+    assert_eq!(now.queue.last().unwrap().id, "song-999");
     assert_eq!(now.queue[0].id, "song-0");
 }
 

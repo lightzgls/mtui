@@ -349,8 +349,11 @@ artist's full Top songs listing when YouTube supplies its route, and expands
 the section; **Show less** collapses it again. **Play all** (`a`) loads that same
 listing and plays it in provider order, including songs beyond the preview.
 This queue ends after its last song. Back restores the artist and loaded list.
-Collection loading is bounded to 200 songs and eight continuation requests;
-an interrupted or truncated listing is labeled incomplete. A failed expansion
+MTUI follows the provider's continuation pages when opening a collection.
+An album or playlist with up to 200 playable songs stays on one page. Longer
+lists show 200 songs per page. Use the arrows beside the title or Page Up
+and Page Down to switch pages. Play and Shuffle address the whole
+collection. If loading is interrupted, press `r` to retry the incomplete list. A failed expansion
 keeps the original preview and offers **Retry more**.
 Related uses cover thumbnails with
 titles and details underneath its section headings. Right-click selects the item

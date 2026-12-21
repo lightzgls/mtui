@@ -58,6 +58,7 @@ pub enum MouseAction {
     PlayTrack(usize),
     SelectTrack(usize),
     PlayCollection,
+    CollectionPage(bool),
     ShuffleCollection,
     RetryCollection,
     SearchFilter(crate::source::catalog::search::Filter),
@@ -400,6 +401,7 @@ impl App {
                     self.play_selected();
                 }
             }
+            MouseAction::CollectionPage(forward) if self.view == View::Tracks => self.turn_collection_page(forward),
             MouseAction::PlayCollection if self.view == View::Tracks => self.play_collection(0, false),
             MouseAction::ShuffleCollection if self.view == View::Tracks => self.play_collection(0, true),
             MouseAction::RetryCollection if self.view == View::Tracks => self.reload_collection(),

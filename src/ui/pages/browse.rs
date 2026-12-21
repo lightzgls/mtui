@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, Paragraph};
 use crate::app::{App, ArtistCreditSource, CardShape, MouseAction};
 use crate::terminal::graphics::Graphics;
 use crate::source::Track;
-use crate::source::catalog::collection::Details;
+use crate::source::catalog::collection::{Details, PAGE_SIZE};
 use crate::ui::shell;
 use crate::ui::cards::{Tiles, artist_regions, render_tile, underline_artist};
 use crate::ui::mouse::{MouseMap, MouseTarget};
@@ -142,6 +142,11 @@ fn draw(
         return;
     }
     let count = usize::from(list.height / layout.row_height.max(1));
+    let count = if page.details.is_some() {
+        count.min(PAGE_SIZE - page.offset % PAGE_SIZE)
+    } else {
+        count
+    };
     for (visible, (index, track)) in page
         .tracks
         .iter()
@@ -331,7 +336,7 @@ fn collection_header(
         "Loading songs…".to_owned()
     } else if details.truncated {
         format!(
-            "{} songs loaded • more available on YouTube Music",
+            "{} songs loaded • incomplete • r to retry",
             page.tracks.len()
         )
     } else {
@@ -341,9 +346,35 @@ fn collection_header(
             clock(page.tracks.iter().filter_map(|track| track.duration).sum())
         )
     };
+    let pages = page.tracks.len().div_ceil(PAGE_SIZE);
+    let mut title_width = text.width;
+    if pages > 1 && !page.busy {
+        let current = page.selected / PAGE_SIZE + 1;
+        let counter = format!(" {current}/{pages} ");
+        let width = counter.len() as u16 + 6;
+        if text.width >= width {
+            title_width = text.width.saturating_sub(width + 1);
+            let left = text.right() - width;
+            let y = text.y;
+            frame.render_widget(Paragraph::new(counter), Rect::new(left + 3, y, width - 6, 1));
+            for (x, label, forward, enabled) in [
+                (left, " < ", false, current > 1),
+                (text.right() - 3, " > ", true, current < pages),
+            ] {
+                let rect = Rect::new(x, y, 3, 1);
+                let style = if enabled {
+                    mouse.targets.push(MouseTarget::Area(rect, MouseAction::CollectionPage(forward)));
+                    Style::default().fg(Color::White).bg(Color::from_u32(0x0030_3030))
+                } else {
+                    Style::default().fg(Color::DarkGray)
+                };
+                frame.render_widget(Paragraph::new(label).style(style), rect);
+            }
+        }
+    }
     let mut lines = vec![
         Line::from(Span::styled(
-            truncate(title, text.width as usize),
+            truncate(title, title_width as usize),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
@@ -491,6 +522,38 @@ fn search_header(
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn pager_only_appears_above_200_and_preserves_row_numbers() {
+        let tracks = vec![Track {
+            id: "sample".into(), title: "Song".into(), uploader: "Artist".into(),
+            duration: None, album: None, artist_ref: None, additional_artists: vec![],
+        }; 201];
+        for (len, offset, arrow, label) in [
+            (200, 0, None, ""), (201, 0, Some(true), "1/2"), (201, 200, Some(false), "2/2"),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(45, 18)).unwrap();
+            let mut mouse = MouseMap::default();
+            let details = Details { title: "Playlist".repeat(20), ..Default::default() };
+            terminal.draw(|frame| {
+                draw(frame, regions(frame.area(), true, true), Page {
+                    title: "", art_key: "", details: Some(&details), error: None, busy: false,
+                    tracks: &tracks[..len], selected: offset, offset,
+                }, &mut Tiles {
+                    shape: CardShape::Tile, art: &ArtCache::default(), wanted: &mut vec![], images: None,
+                }, &mut mouse, Graphics::blocks());
+            }).unwrap();
+            let header: String = (0..45).map(|x| terminal.backend().buffer()[(x,0)].symbol()).collect();
+            assert!(header.contains(label), "{header}");
+            let buttons: Vec<_> = mouse.targets.iter().filter_map(|t| match t {
+                MouseTarget::Area(_, MouseAction::CollectionPage(forward)) => Some(*forward),
+                _ => None,
+            }).collect();
+            assert_eq!(buttons.as_slice(), arrow.as_slice());
+            assert!(mouse.targets.iter().any(|t| matches!(t,
+                MouseTarget::Area(_, MouseAction::PlayTrack(i)) if *i == offset)));
+        }
+    }
 
     #[test]
     fn every_viewport_keeps_rows_and_clicks_inside_its_bounds() {

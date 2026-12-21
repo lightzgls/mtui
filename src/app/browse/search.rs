@@ -5,6 +5,7 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::source::Track;
+use crate::source::catalog::collection::PAGE_SIZE;
 use crate::source::worker::Request;
 use crate::source::youtube::{MAX_RESULTS, extract_video_id};
 
@@ -34,8 +35,26 @@ impl App {
             self.offset = self.selected + 1 - height;
         }
         // Avoid a trailing gap when the list shrinks.
-        let max_offset = self.result_count().saturating_sub(height);
-        self.offset = self.offset.min(max_offset);
+        let count = self.result_count();
+        let (start, end) = if self.collection.is_some() && count > PAGE_SIZE {
+            let start = self.selected.min(count - 1) / PAGE_SIZE * PAGE_SIZE;
+            (start, (start + PAGE_SIZE).min(count))
+        } else {
+            (0, count)
+        };
+        self.offset = self.offset.min(end.saturating_sub(height)).max(start);
+    }
+
+    pub(in crate::app) fn turn_collection_page(&mut self, forward: bool) {
+        if self.collection.is_none() || self.page_loading() || self.results.len() <= PAGE_SIZE {
+            return;
+        }
+        let page = self.selected / PAGE_SIZE;
+        let next = if forward { page + 1 } else { page.saturating_sub(1) };
+        if next != page && next * PAGE_SIZE < self.results.len() {
+            self.selected = next * PAGE_SIZE;
+            self.offset = self.selected;
+        }
     }
 
 
@@ -91,6 +110,11 @@ impl App {
             KeyCode::Char('g') | KeyCode::Home => self.selected = 0,
             KeyCode::Char('G') | KeyCode::End => {
                 self.selected = self.result_count().saturating_sub(1);
+            }
+            KeyCode::PageDown | KeyCode::PageUp
+                if self.collection.is_some() && self.results.len() > PAGE_SIZE =>
+            {
+                self.turn_collection_page(key.code == KeyCode::PageDown);
             }
             KeyCode::PageDown => self.move_selection(10),
             KeyCode::PageUp => self.move_selection(-10),

@@ -401,9 +401,7 @@ impl NowPlaying {
             return false;
         }
 
-        let ceiling = if self.finite_queue { crate::source::catalog::collection::MAX_TRACKS }
-            else { playing + 1 + QUEUE_AHEAD };
-        if self.queue.len() >= ceiling {
+        if !self.finite_queue && self.queue.len() >= playing + 1 + QUEUE_AHEAD {
             self.queue.pop();
         }
         self.dropped.retain(|id| *id != track.id);

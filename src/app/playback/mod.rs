@@ -1091,6 +1091,7 @@ impl App {
         if let Some(now) = self.now.as_mut() {
             now.queue_title = title;
             now.queue = tracks;
+            now.finite_queue = true;
             now.queue_epoch = self.queue_epoch;
             now.continuation = None;
             now.topping_up = false;

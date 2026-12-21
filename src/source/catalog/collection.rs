@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use serde_json::Value;
 
 const BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse";
-pub(crate) const MAX_TRACKS: usize = 200;
+pub(crate) const PAGE_SIZE: usize = 200;
 
 #[derive(Debug, Clone, Default)]
 pub struct Details {
@@ -40,45 +40,38 @@ pub fn fetch(http: &Http, endpoint: &BrowseEndpoint, title: &str) -> Result<Page
     let cookies = Cookies::available().ok().flatten();
     let json = home::browse_endpoint(http, cookies.as_ref(), endpoint)?;
     let mut page = parse(&json, title)?;
-    let mut token = page_continuation(&json);
+    if page.details.editable_entries.is_none() || find(&json, "musicPlaylistShelfRenderer").is_some() {
+        extend(&mut page, page_continuation(&json), |token| {
+            home::post(http, BROWSE_URL, cookies.as_ref(), serde_json::json!({"continuation":token}))
+        });
+    }
+    Ok(page)
+}
+
+// Provider batches need not align with the 200-row pages in the UI.
+fn extend(page: &mut Page, mut token: Option<String>, mut next: impl FnMut(&str) -> Result<Value>) {
     let mut seen = std::collections::HashSet::new();
-    for _ in 0..8 {
-        let Some(next) = token.take().filter(|next| seen.insert(next.clone())) else {
-            break;
-        };
-        if page.tracks.len() >= MAX_TRACKS {
+    while let Some(key) = token {
+        if !seen.insert(key.clone()) {
             page.details.truncated = true;
             break;
         }
-        let json = match home::post(
-            http,
-            BROWSE_URL,
-            cookies.as_ref(),
-            serde_json::json!({"continuation":next}),
-        ) {
-            Ok(json) => json,
-            Err(_) => {
-                page.details.truncated = true;
-                break;
-            }
-        };
-        let Some(contents) = track_contents(&json) else {
+        let Ok(json) = next(&key) else {
             page.details.truncated = true;
             break;
         };
-        let more = tracks(contents);
-        token = page_continuation(&json);
-        let remaining = MAX_TRACKS - page.tracks.len();
-        page.details.truncated |= more.len() > remaining;
-        for (track, entry) in more.into_iter().take(remaining) {
+        let Some(contents) = track_contents(&json).filter(|v| v.is_array()) else {
+            page.details.truncated = true;
+            break;
+        };
+        for (track, entry) in tracks(contents) {
             page.tracks.push(track);
             if let Some(entries) = &mut page.details.editable_entries {
                 entries.push(entry);
             }
         }
+        token = page_continuation(&json);
     }
-    page.details.truncated |= token.is_some();
-    Ok(page)
 }
 
 fn find<'a>(json: &'a Value, key: &str) -> Option<&'a Value> {
@@ -129,7 +122,6 @@ fn tracks(contents: &Value) -> Vec<(Track, Option<String>)> {
                 .or_else(from_menu).filter(|id| !id.is_empty()).map(str::to_owned);
             Some((track, entry))
         })
-        .take(MAX_TRACKS + 1)
         .collect()
 }
 
@@ -202,9 +194,7 @@ fn parse(json: &Value, fallback: &str) -> Result<Page> {
     let description = find(&header["description"], "description")
         .map(text)
         .unwrap_or_else(|| text(&header["description"]));
-    let mut tracks = contents.map_or_else(Vec::new, tracks);
-    let truncated = tracks.len() > MAX_TRACKS;
-    tracks.truncate(MAX_TRACKS);
+    let tracks = contents.map_or_else(Vec::new, tracks);
     let (tracks, entries) = tracks.into_iter().unzip();
     Ok(Page {
         details: Details {
@@ -216,7 +206,7 @@ fn parse(json: &Value, fallback: &str) -> Result<Page> {
             subtitle,
             description: description.chars().take(600).collect(),
             art: home::art_url(header.get("thumbnail")),
-            truncated,
+            truncated: false,
             editable_entries: editable.then_some(entries),
         },
         tracks,
@@ -234,6 +224,29 @@ mod tests {
             {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artist"}]}}}
         ]}})
     }
+    #[test]
+    fn provider_pages_are_independent_of_display_pages() {
+        let rows: Vec<_> = (0..230).map(|i| row(&i.to_string())).collect();
+        let mut page = parse(&json!({"musicEditablePlaylistDetailHeaderRenderer": {},
+            "musicPlaylistShelfRenderer":{"contents":rows}}), "Playlist").unwrap();
+        extend(&mut page, Some("1".into()), |key| {
+            let i: usize = key.parse()?;
+            let mut batch = vec![row(key); 21];
+            if i < 10 {
+                batch.push(json!({"continuationItemRenderer":{"continuationCommand":{"token":(i+1).to_string()}}}));
+            }
+            Ok(json!({"appendContinuationItemsAction":{"continuationItems":batch}}))
+        });
+        assert_eq!(page.tracks.len(), 440);
+        assert_eq!(page.tracks[229].id, "229");
+        assert_eq!(page.tracks[439].id, "10");
+        assert_eq!(page.details.editable_entries.as_ref().unwrap().len(), 440);
+        assert!(!page.details.truncated);
+        extend(&mut page, Some("loop".into()), |_| Ok(json!({"musicShelfContinuation":{
+            "contents":[], "continuations":[{"nextContinuationData":{"continuation":"loop"}}]}})));
+        assert!(page.details.truncated);
+    }
+
     #[test]
     fn private_owned_page_keeps_header_and_ignores_suggestions() {
         let page = json!({"contents":{"musicEditablePlaylistDetailHeaderRenderer":{"header":{
