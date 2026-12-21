@@ -16,8 +16,17 @@ use std::{
 
 type Media = (String, Option<Cover>, Option<Lyrics>);
 type OfflineCovers = Vec<(String, Option<Cover>)>;
+type Expansion = JoinHandle<anyhow::Result<(Vec<Track>, Format)>>;
+struct CollectionChoice {
+    title: String,
+    tracks: Vec<Track>,
+    more: Option<crate::source::BrowseEndpoint>,
+    album: bool,
+}
 #[derive(Default)]
 pub(super) struct Downloads {
+    collection: Option<CollectionChoice>,
+    expanding: Option<Expansion>,
     failed: Vec<(Track, Format)>,
     completed: usize,
     skipped: usize,
@@ -48,6 +57,7 @@ impl App {
             .jobs
             .len()
             .saturating_sub(usize::from(self.downloads.active.is_some()))
+            + usize::from(self.downloads.expanding.is_some())
     }
     pub(super) fn failed_download_count(&self) -> usize {
         self.downloads.failed.len()
@@ -61,9 +71,42 @@ impl App {
 
     pub(super) fn cancel_downloads(&mut self) {
         let d = &mut self.downloads;
+        d.expanding = None;
         d.jobs.truncate(usize::from(d.active.is_some()));
         self.status = "Cancelled pending downloads".into();
     }
+    pub(super) fn download_collection(&mut self) {
+        if self.view != View::Tracks || self.page_loading() || self.results.is_empty() {
+            return;
+        }
+        let Some(details) = &self.collection else {
+            return;
+        };
+        if self.downloads.expanding.is_some() {
+            self.status = "Reading a playlist…".into();
+            return;
+        }
+        if details.truncated && self.browsing_endpoint.is_none() {
+            self.status = "Cannot load the entire playlist".into();
+            return;
+        }
+        self.downloads.chosen = None;
+        self.downloads.collection = Some(CollectionChoice {
+            title: details.title.clone(),
+            tracks: self.results.clone(),
+            more: if details.truncated {
+                self.browsing_endpoint.clone()
+            } else {
+                None
+            },
+            album: self
+                .browsing_endpoint
+                .as_ref()
+                .is_some_and(|e| e.browse_id.starts_with("MPRE")),
+        });
+        self.open_menu(MenuPage::Format);
+    }
+
     pub(super) fn download_playing(&mut self) {
         if let Some(now) = &self.now {
             let t = Track {
@@ -88,6 +131,7 @@ impl App {
             return;
         }
         let saved = self.downloads.saved.contains_key(&track.id);
+        self.downloads.collection = None;
         self.downloads.chosen = Some(track);
         self.open_menu(if saved {
             MenuPage::ManageDownload
@@ -97,7 +141,16 @@ impl App {
     }
 
     pub(super) fn download_items(&self, manage: bool) -> Vec<MenuItem> {
-        let (title, section) = if let Some(t) = &self.downloads.chosen {
+        let (title, section) = if let Some(list) = &self.downloads.collection {
+            (
+                if list.more.is_some() {
+                    format!("{} · All songs", list.title)
+                } else {
+                    format!("{} · {} songs", list.title, list.tracks.len())
+                },
+                "Collection",
+            )
+        } else if let Some(t) = &self.downloads.chosen {
             (t.title.clone(), "Song")
         } else {
             return vec![];
@@ -167,7 +220,28 @@ impl App {
     }
 
     pub(super) fn start_download(&mut self, format: Format) {
-        if let Some(t) = self.downloads.chosen.take() {
+        if let Some(mut list) = self.downloads.collection.take() {
+            if let Some(endpoint) = list.more {
+                self.status = "Reading all playlist pages…".into();
+                self.downloads.expanding = Some(std::thread::spawn(move || {
+                    let mut tracks =
+                        crate::source::catalog::collection::download_tracks(&endpoint)?;
+                    if list.album {
+                        for t in &mut tracks {
+                            t.album.get_or_insert_with(|| list.title.clone());
+                        }
+                    }
+                    Ok((tracks, format))
+                }));
+                return;
+            }
+            if list.album {
+                for t in &mut list.tracks {
+                    t.album.get_or_insert_with(|| list.title.clone());
+                }
+            }
+            self.enqueue_tracks(list.tracks, format);
+        } else if let Some(t) = self.downloads.chosen.take() {
             self.enqueue_tracks(vec![t], format);
         }
     }
@@ -278,6 +352,22 @@ impl App {
                 for (id, cover) in covers {
                     self.art.store(id, cover);
                 }
+            }
+            changed = true;
+        }
+        if self
+            .downloads
+            .expanding
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+        {
+            match self.downloads.expanding.take().unwrap().join() {
+                Ok(Ok((tracks, fmt))) => self.enqueue_tracks(tracks, fmt),
+                Ok(Err(error)) => {
+                    crate::runtime::diagnostics::error("download", &format!("{error:#}"));
+                    self.status = format!("Could not load the full playlist · {error}");
+                }
+                Err(_) => self.status = "Playlist download interrupted".into(),
             }
             changed = true;
         }
@@ -421,5 +511,57 @@ mod tests {
         let (queued, format) = app.downloads.jobs.front().unwrap();
         assert_eq!(queued.id, track.id);
         assert_eq!(*format, Format::Flac);
+    }
+
+    #[test]
+    fn collection_pages_keep_global_indices_and_download_the_whole_album() {
+        let (mut app, _driver, _requests) = crate::app::testing::scenarios::fixture();
+        app.collection = Some(crate::source::catalog::collection::Details {
+            title: "Test".into(),
+            ..Default::default()
+        });
+        app.browsing_endpoint = Some(crate::source::BrowseEndpoint::new("MPREtest"));
+        let first = app.results[0].clone();
+        app.results = (0..200)
+            .map(|i| Track {
+                id: format!("song-{i}"),
+                ..first.clone()
+            })
+            .collect();
+        app.turn_collection_page(true);
+        assert_eq!(app.selected, 0);
+        app.results.push(first.clone());
+        app.turn_collection_page(true);
+        app.clamp_scroll(20);
+        assert_eq!((app.selected, app.offset), (200, 200));
+        app.turn_collection_page(false);
+        assert_eq!((app.selected, app.offset), (0, 0));
+        app.results.push(Track {
+            id: "last".into(),
+            ..first.clone()
+        });
+        app.turn_collection_page(true);
+        app.downloads.saved.insert(
+            first.id.clone(),
+            Entry {
+                key: "test".into(),
+                bytes: 1,
+                path: Default::default(),
+                managed: true,
+                track: first,
+            },
+        );
+        app.download_collection();
+        app.start_download(Format::Mp3);
+        assert_eq!(app.downloads.jobs.len(), 200);
+        assert_eq!(app.downloads.jobs.back().unwrap().0.id, "last");
+        assert!(
+            app.downloads
+                .jobs
+                .iter()
+                .all(|(t, f)| *f == Format::Mp3 && t.album.as_deref() == Some("Test"))
+        );
+        app.cancel_downloads();
+        assert!(app.downloads.jobs.is_empty());
     }
 }

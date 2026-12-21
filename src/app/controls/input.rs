@@ -60,6 +60,7 @@ pub enum MouseAction {
     PlayTrack(usize),
     SelectTrack(usize),
     PlayCollection,
+    DownloadCollection,
     CollectionPage(bool),
     ShuffleCollection,
     RetryCollection,
@@ -417,6 +418,7 @@ impl App {
                 }
             }
             MouseAction::CollectionPage(forward) if self.view == View::Tracks => self.turn_collection_page(forward),
+            MouseAction::DownloadCollection => self.download_collection(),
             MouseAction::PlayCollection if self.view == View::Tracks => self.play_collection(0, false),
             MouseAction::ShuffleCollection if self.view == View::Tracks => self.play_collection(0, true),
             MouseAction::RetryCollection if self.view == View::Tracks => self.reload_collection(),

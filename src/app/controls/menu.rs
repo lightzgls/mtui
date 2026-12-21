@@ -143,7 +143,7 @@ impl MenuItem {
             SharePlaying => Icon::Share,
             SavePlaying => Icon::Playlist,
             Dismiss | RemoveDownload | CancelDownloads | RetryFailedDownloads | StartDownload(_) => return None,
-            DownloadPlaying | DownloadSelection => Icon::Download,
+            DownloadPlaying | DownloadSelection | DownloadCollection => Icon::Download,
             FilterHistory => Icon::Search,
             OfflineMusic => Icon::Library,
             ChooseOutput => Icon::Output,
@@ -247,6 +247,7 @@ pub(in crate::app) enum MenuAction {
     RemoveDownload,
     StartDownload(crate::source::local::Format),
     DownloadSelection,
+    DownloadCollection,
     CancelDownloads,
     RetryFailedDownloads,
     FilterHistory,
@@ -543,6 +544,9 @@ impl App {
             View::Artist => self.artist_action_items(),
             View::Playing => self.playing_action_items(),
         };
+        if self.view==View::Tracks && self.collection.is_some() && !self.results.is_empty() {
+            items.push(MenuItem::action("Download album / playlist",None,!self.page_loading(),Some("Collection"),MenuAction::DownloadCollection));
+        }
         if let Some(track) = self.download_selection() {
             let label = if self.downloads.saved.contains_key(&track.id) { "Downloaded · Manage" } else { "Download selected song" };
             items.push(MenuItem::action(label, None, true, None, MenuAction::DownloadSelection));
@@ -963,6 +967,7 @@ impl App {
             MenuAction::Dismiss => self.downloads.chosen = None,
             MenuAction::RemoveDownload => self.remove_download(),
             MenuAction::StartDownload(format) => self.start_download(format),
+            MenuAction::DownloadCollection => self.download_collection(),
             MenuAction::CancelDownloads => self.cancel_downloads(),
             MenuAction::RetryFailedDownloads => self.retry_failed_downloads(),
             MenuAction::DownloadPlaying => self.download_playing(),

@@ -480,6 +480,7 @@ fn collection_header(
     for (label, icon, key, action, enabled) in [
         (" Play ", Icon::Playing, "a", MouseAction::PlayCollection, ready),
         (" Shuffle ", Icon::Shuffle, "z", MouseAction::ShuffleCollection, ready),
+        (" Download ", Icon::Download, "", MouseAction::DownloadCollection, ready),
         (" Edit ", Icon::Edit, ".", MouseAction::OpenPageActions, !page.busy && page.error.is_none()),
         (
             if page.error.is_some() {
@@ -500,7 +501,7 @@ fn collection_header(
         } else {
             label
         };
-        let label = mouse.hinted_label(label, Some(key), text.right().saturating_sub(x));
+        let label = mouse.hinted_label(label, (!key.is_empty()).then_some(key), text.right().saturating_sub(x));
         let width = label.width() as u16;
         if x + width > text.right() {
             break;
