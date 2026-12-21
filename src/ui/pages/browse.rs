@@ -178,7 +178,10 @@ pub(super) fn render_offline(frame: &mut Frame, app: &mut App, area: Rect, mouse
     for (slot, (index, track)) in tracks.iter().enumerate() {
         let row = Rect::new(layout.list.x, layout.list.y + slot as u16 * layout.row_height,
             layout.list.width, layout.row_height);
-        song_row(frame, row, track, *index, *index == history.selected, &mut tiles, app.graphics);
+        draw_song_row(
+            frame, row, track, (index + 1).to_string(),
+            *index == history.selected, &mut tiles, app.graphics,
+        );
         mouse.targets.push(MouseTarget::Area(row, MouseAction::PlayHistoryTrack(*index)));
         if row.height >= 2 && row.width >= 40 {
             wanted.push(track.id.clone());
@@ -286,6 +289,25 @@ pub(super) fn song_row(
     tiles: &mut Tiles<'_>,
     graphics: Graphics,
 ) -> Vec<(usize, Rect)> {
+    let marker = if tiles.art.downloaded.contains(&track.id) {
+        symbols().nerd_or(Icon::Download, "DL").to_owned()
+    } else if selected {
+        ">".to_owned()
+    } else {
+        (index + 1).to_string()
+    };
+    draw_song_row(frame, area, track, marker, selected, tiles, graphics)
+}
+
+fn draw_song_row(
+    frame: &mut Frame,
+    area: Rect,
+    track: &Track,
+    marker: String,
+    selected: bool,
+    tiles: &mut Tiles<'_>,
+    graphics: Graphics,
+) -> Vec<(usize, Rect)> {
     let bg = if selected {
         Color::from_u32(0x0025_2525)
     } else {
@@ -295,13 +317,8 @@ pub(super) fn song_row(
     let colour = tiles.art.get(&track.id).map_or(Color::Gray, |art| {
         Color::Rgb(art.accent.0, art.accent.1, art.accent.2)
     });
-    let number = if tiles.art.downloaded.contains(&track.id) { symbols().nerd_or(Icon::Download, "DL").to_owned() } else if selected {
-        ">".to_owned()
-    } else {
-        (index + 1).to_string()
-    };
     frame.render_widget(
-        Paragraph::new(number).style(Style::default().fg(colour)),
+        Paragraph::new(marker).style(Style::default().fg(colour)),
         Rect::new(area.x, area.y, area.width.min(4), 1),
     );
     let thumb_width = if area.height >= 2 && area.width >= 40 {

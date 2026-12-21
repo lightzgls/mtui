@@ -804,6 +804,47 @@ mod tests {
     }
 
     #[test]
+    fn offline_numbers_follow_the_filtered_list_even_when_scrolled_and_selected() {
+        use crate::source::listening::journal::Play;
+
+        let (mut app, _driver, _requests) = fixture();
+        app.view = View::ListeningHistory;
+        app.listening_history.local = true;
+        let plays = (0..40).map(|i| {
+            let mut track = app.results[0].clone();
+            track.id = format!("song-{i}");
+            track.title = format!("{} {i}", if i % 2 == 0 { "Even" } else { "Odd" });
+            app.art.downloaded.insert(track.id.clone());
+            Play::new(&track, Duration::ZERO)
+        }).collect();
+        app.apply_listening_history(Ok(plays));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 25)).unwrap();
+        for (selected, expected) in [(0, "1"), (11, "12"), (19, "20")] {
+            if selected == 19 {
+                app.listening_history.begin_filter();
+                for c in "Even".chars() {
+                    app.listening_history.filter_key(KeyEvent::from(KeyCode::Char(c)));
+                }
+                app.listening_history.filter_key(KeyEvent::from(KeyCode::Enter));
+                assert_eq!(app.listening_history.rows.len(), 20);
+            }
+            app.listening_history.selected = selected;
+            let mut mouse = crate::ui::MouseMap::default();
+            terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
+            // The header's Play button also starts item zero. Read the leftmost
+            // matching target, which belongs to the numbered row.
+            let (x, y) = (0..80).find_map(|x| (0..25).find_map(|y| {
+                (mouse.action_at(x, y) == Some(MouseAction::PlayHistoryTrack(selected)))
+                    .then_some((x, y))
+            })).unwrap();
+            let number: String = (x..x + 4)
+                .map(|col| terminal.backend().buffer()[(col, y)].symbol())
+                .collect();
+            assert_eq!(number.trim(), expected);
+        }
+    }
+
+    #[test]
     fn offline_tab_is_available_without_sign_in_and_wraps_in_both_directions() {
         let (mut app, _driver, requests) = fixture();
         app.library.connected = false;
