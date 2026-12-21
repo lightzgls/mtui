@@ -461,7 +461,7 @@ impl Backend for WindowsBackend {
     {
         let mut cursor = self.cursor;
         let size = self.size;
-        let tracked = content.inspect(|(x, y, cell)| {
+        let mut tracked = content.inspect(|(x, y, cell)| {
             let width = u16::try_from(cell.symbol().width())
                 .unwrap_or(u16::MAX)
                 .max(1);
@@ -474,8 +474,36 @@ impl Backend for WindowsBackend {
             } else {
                 Position { x: next, y: *y }
             };
-        });
-        Backend::draw(&mut self.inner, tracked)?;
+        }).peekable();
+        while tracked.peek().is_some() {
+            let mut end_run = false;
+            let mut after_icon = false;
+            let run = std::iter::from_fn(|| {
+                if end_run {
+                    return None;
+                }
+                let (x, y, cell) = tracked.next()?;
+                end_run = after_icon;
+                // Reserve the icon's following padding cell in the same write.
+                // Start a new run after it so Crossterm explicitly positions the
+                // next cell, even when the host advances the glyph by two columns.
+                if cell.diff_option == ratatui::buffer::CellDiffOption::AlwaysUpdate
+                    && cell.symbol().chars().next().is_some_and(|ch| {
+                        matches!(ch, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10fffd}')
+                    })
+                {
+                    end_run = true;
+                    if tracked.peek().is_some_and(|(next_x, next_y, next)| {
+                        *next_x == x + 1 && *next_y == y && next.symbol() == " "
+                    }) {
+                        after_icon = true;
+                        end_run = false;
+                    }
+                }
+                Some((x, y, cell))
+            });
+            Backend::draw(&mut self.inner, run)?;
+        }
         self.cursor = cursor;
         Ok(())
     }
