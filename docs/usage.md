@@ -565,9 +565,12 @@ configuration/cache paths are ignored in favor of the defaults. Program files
 and these data directories are separate; reinstalling the app does not require
 signing in or downloading all playback tools again.
 
-**Resource use.** Playback uses a fixed 1 MiB audio ring buffer and a fixed
-2 MiB packet cache for MP4 interleaving rather than downloading a whole song
-into memory. MTUI holds one current cover, and its
+**Resource use.** Each active stream uses a 1 MiB audio ring buffer, a 2 MiB
+packet cache for MP4 interleaving, and 24 reusable 1,024-frame blocks of
+decoded audio (192 KiB for stereo). A stream change may briefly overlap two
+streams. Browsing the queue does not start audio downloads. External resolver
+tools use additional memory while running, especially when a JavaScript
+runtime is required. MTUI holds one current cover, and its
 Home/artist artwork LRU is capped at 32 images with a raw RGB budget of about
 6 MiB. Late image replies for evicted cards are discarded. Process monitors may
 report additional shared audio, TLS, and system-library pages as resident memory,

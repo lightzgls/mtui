@@ -26,7 +26,7 @@ src/
     browse/                Home, Library, artists, search, navigation, and track selection
     controls/              Input, menus, settings, and track actions
     desktop.rs             Tray, media controls, and Discord activity
-    playback/              Current track, queue, play/seek/stop, recovery, and prefetch
+    playback/              Current track, queue, play/seek/stop, and recovery
       state.rs             Playback state, pending seeks, and listening
     responses.rs           Polling and applying responses from source workers
     testing/               Unit tests, scenarios with fake services, and performance probes
@@ -104,16 +104,17 @@ Official references: [modules and privacy](https://doc.rust-lang.org/book/ch07-0
 - `source` still contains both shared models and YouTube-specific models. If support for another provider is actually added, identify the common models and each provider's capabilities before introducing abstractions.
 - `app/playback/mod.rs` is still relatively large. Recovery and queue dispatch could be split out further once ownership of their state is clear. Avoid splitting code solely by line count while continuing to pass the entire App into every function.
 
-## Playback and Prefetch State
+## Playback and stream resolution
 
-`App` holds two internal state components with private fields, separate from the rendering data in `NowPlaying`:
+`PlaybackState` owns pending requests, deferred seeks, recovery, errors, end-of-track handling, the auto-skip budget, and listening progress. Each pending seek belongs to a specific track request. Selecting another track, stopping, or cancelling resolution clears the associated seek.
 
-- `PlaybackState` owns the pending resolve request, deferred seek, recovery, playback errors, EOF edge handling, auto-skip budget, and listening progress. A pending seek belongs to the request for its specific track; a response with a different ID cannot consume it. Selecting a new track, issuing Stop, or cancelling resolution removes the seek along with its request.
-- `PrefetchState` owns selection debouncing, in-flight probes, and warmed IDs. Queue and selection responses release only the probe with the matching ID; an old failed response does not erase the known cache status of another track.
+Only a playback request starts stream resolution. Moving the cursor and editing the queue leave the resolver idle. The source worker can return a fast native URL while a second worker verifies a complete stream. A same-track recovery can reuse a fresh verification already in progress for the same session. A different request supersedes that work. The resolver tries native extraction first and remembers a successful audio-only helper for the session.
 
-State components determine transitions; `App` still dispatches commands, sends requests, and writes the journal. A listening checkpoint is marked as sent only after it has been successfully written to the durable outbox. Canonical metadata does not change the nonce or the number of seconds listened. The UI continues to use `App::now`, snapshots, and the existing APIs; it must not modify transport or prefetch flags directly.
+HTTP reads feed a bounded compressed audio buffer. A decoder thread fills reusable PCM blocks. The output callback takes ready samples without waiting for network reads or decoding. If it runs out, it emits silence until a refill threshold is reached. Only consumed audio advances the stream clock. When a replacement requires a different file, the player samples that clock after opening the new stream to avoid replaying audio heard during the network wait.
 
-The refactor preserves existing playback policies, persisted data formats, and dependencies.
+`App` dispatches commands and writes the journal. A listening checkpoint is marked as sent only after a successful write to the durable outbox. Canonical metadata does not change the nonce or the number of seconds listened. The UI reads `App::now` and snapshots through the existing APIs.
+
+See the [playback benchmarks](playback-benchmark.md) for memory measurements and recovery scenarios.
 
 ## Post-Refactor Checks
 
