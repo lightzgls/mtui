@@ -6,6 +6,7 @@
 
 pub(crate) mod catalog;
 pub mod cover;
+pub(crate) mod local;
 mod errors;
 pub mod http;
 pub(crate) mod listening;

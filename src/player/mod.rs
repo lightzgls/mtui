@@ -137,6 +137,7 @@ pub enum Command {
 /// callback. So it asks, the same way the UI asks it to play.
 #[derive(Debug, Clone)]
 pub enum PlayerEvent {
+    LocalDuration { id: String, duration: Duration },
     /// The stream stopped being served and a fresh URL is needed to carry on
     /// from `from`.
     ///
@@ -473,7 +474,7 @@ impl Track {
             }
         }
 
-        if self.rebuilds >= MAX_REBUILDS {
+        if self.url.starts_with("local:") || self.rebuilds >= MAX_REBUILDS {
             Ending::GaveUp {
                 at: from,
                 total: self.total,
@@ -641,6 +642,9 @@ fn run(
                                 }
                                 continue;
                             }
+                            if url.starts_with("local:") && let Some(duration) = total {
+                                let _ = events.send(PlayerEvent::LocalDuration { id: id.clone(), duration });
+                            }
                             track = Some(Track {
                                 url,
                                 format,
@@ -661,7 +665,7 @@ fn run(
                             }
                             player.stop();
                             track = None;
-                            if start_retries == 0 {
+                            if start_retries == 0 && !url.starts_with("local:") {
                                 start_retries += 1;
                                 failed_start = Some((id.clone(), title));
                                 state = set_state(&snapshot, PlayState::Buffering);
@@ -1240,6 +1244,11 @@ fn open_stream(
     let link = StreamLink::default();
     runtime.activate(&link);
     let guard = seeking.then(|| link.begin_seek(runtime, SEEK_TIMEOUT));
+    if url.starts_with("local:") {
+        let decoder = decoder::AacDecoder::local(crate::source::local::open(url)?)?;
+        let total = decoder.total_duration();
+        return Ok((decoder, total, link));
+    }
     let opened = runtime.block_on(async {
         let mut opening = std::pin::pin!(backend::open_with_link(url, link.clone()));
         loop {

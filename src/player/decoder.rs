@@ -77,14 +77,22 @@ fn audio_duration(track: &Track) -> Option<Duration> {
 
 impl AacDecoder {
     pub fn open(stream: AudioStream) -> Result<Self> {
+        Self::decode(Box::new(StreamingReader(stream)), false)
+    }
+
+    pub(super) fn local(file: std::fs::File) -> Result<Self> {
+        Self::decode(Box::new(file), true)
+    }
+
+    fn decode(input: Box<dyn MediaSource>, local: bool) -> Result<Self> {
         let source = MediaSourceStream::new(
-            Box::new(StreamingReader(stream)),
+            input,
             MediaSourceStreamOptions {
                 buffer_len: PACKET_CACHE_BYTES,
             },
         );
         let mut hint = Hint::new();
-        hint.with_extension("m4a");
+        if !local { hint.with_extension("m4a"); }
         let format = symphonia::default::get_probe()
             .format(
                 &hint,
@@ -96,8 +104,8 @@ impl AacDecoder {
                 &MetadataOptions::default(),
             )?
             .format;
-        let track =
-            audio_track(format.tracks()).context("MP4 contains no supported AAC audio track")?;
+        let track = audio_track(format.tracks()).or_else(|| if local { format.default_track() } else { None })
+            .context("No supported audio track")?;
         let codec = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())?;
         let mut decoder = Self {
@@ -112,7 +120,7 @@ impl AacDecoder {
             ended: false,
         };
         if !decoder.fill_packet()? {
-            bail!("AAC stream produced no audio");
+            bail!("Audio stream produced no audio");
         }
         Ok(decoder)
     }
@@ -161,7 +169,7 @@ impl AacDecoder {
                 if let Err(error) = result {
                     crate::runtime::diagnostics::warn(
                         "decoder",
-                        &format!("AAC decoding stopped: {error:#}"),
+                        &format!("Audio decoding stopped: {error:#}"),
                     );
                 }
                 self.samples.clear();

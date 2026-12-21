@@ -140,6 +140,14 @@ impl App {
     pub(super) fn poll_player(&mut self) {
         while let Some(event) = self.player.poll_event() {
             match event {
+                PlayerEvent::LocalDuration { id, duration } => {
+                    if let Some(now) = self.now.as_mut().filter(|now| now.video_id == id) {
+                        now.duration = Some(duration);
+                        if let Some(track) = now.queue.iter_mut().find(|t| t.id == id) {
+                            track.duration = Some(duration);
+                        }
+                    }
+                }
                 PlayerEvent::NeedsUrl { id, from } => self.resume_track(id, from),
                 PlayerEvent::OutputChanged { id, name } => {
                     self.output_device = id;
