@@ -63,6 +63,12 @@ struct CompletionRequest {
     bypass_cache: bool,
 }
 
+impl CompletionRequest {
+    fn can_share(&self, newer: &Self) -> bool {
+        self.title.is_none() && newer.bypass_cache && self.id == newer.id
+    }
+}
+
 pub enum Request {
     ListeningHistory { request_id: PageRequestId },
     Library {
@@ -616,6 +622,7 @@ fn name(req: &Request) -> &'static str {
 impl Drop for SourceWorker {
     fn drop(&mut self) {
         self.invalidate_account();
+        self.resolves.fetch_add(1, Ordering::SeqCst);
         let _ = self.tx.send(Request::Shutdown);
         let _ = self.cover_tx.send(Request::Shutdown);
         let _ = self.metadata_tx.send(Request::Shutdown);
@@ -669,21 +676,47 @@ fn run_completions(yt: YouTube, rx: Receiver<CompletionRequest>, tx: Sender<Resp
         yt.pot_plugin_dir().map(str::to_string),
         yt.pot_server_home().map(str::to_string),
     );
-    while let Ok(mut request) = rx.recv() {
+    let pending = std::cell::RefCell::new(None);
+    while let Some(mut request) = pending.take().or_else(|| rx.recv().ok()) {
         // Only the newest queued track can still benefit from expensive work.
         while let Ok(newer) = rx.try_recv() {
             request = newer;
         }
-        resolver.set_session(playback_session());
+        let session = playback_session();
+        resolver.set_session(session.clone());
         let started = Instant::now();
+        let superseded = || {
+            loop {
+                match rx.try_recv() {
+                    Ok(next) => { pending.replace(Some(next)); }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return true,
+                }
+            }
+            pending.borrow().as_ref().is_some_and(|next| !request.can_share(next))
+        };
         // A recovery must invalidate even a recently cached replacement: that
         // replacement can itself be the URL which just stopped decoding.
         let stream = resolver
-            .resolve(ResolveRequest {
+            .resolve_cancellable(ResolveRequest {
                 video_id: &request.id,
                 bypass_cache: request.bypass_cache,
-            })
+            }, &superseded)
             .map_err(|error| error.to_string());
+        if superseded() { continue; }
+        // The first 403 often arrives while this same song is already
+        // obtaining a complete URL. Answer both with one fresh result.
+        // A cached or failed replacement must still be retried.
+        if let Some(recovery) = pending.take() {
+            if stream.as_ref().is_ok_and(|s| s.source != mtui_resolver::ResolveSource::Cache)
+                && session == playback_session()
+            {
+                request = recovery;
+            } else {
+                pending.replace(Some(recovery));
+                continue;
+            }
+        }
         let elapsed = started.elapsed().as_millis();
         match &stream {
             Ok(stream) => crate::runtime::diagnostics::info(
@@ -756,7 +789,10 @@ fn run_source_loop(
                     Ok(active) => {
                         active.set_session(playback_session());
                         if !bypass_cache {
-                            match active.resolve_fast(ResolveRequest::new(&id)) {
+                            let cancelled = || taken != asked.load(Ordering::SeqCst);
+                            let startup = active.resolve_fast_cancellable(ResolveRequest::new(&id), &cancelled);
+                            if cancelled() { continue; }
+                            match startup {
                                 Ok(stream) => {
                                     let elapsed = started.elapsed().as_millis();
                                     crate::runtime::diagnostics::info(
@@ -1336,6 +1372,19 @@ mod tests {
         oversized.text = "x".repeat(32 * 1024 + 1);
         cache.get_or_fetch("large", || Ok(oversized)).unwrap();
         assert!(!cache.0.iter().any(|(id, _)| id == "large"));
+    }
+
+    #[test]
+    fn only_recovery_of_the_same_native_start_can_share_verification() {
+        let check = CompletionRequest { id: "a".into(), title: None, bypass_cache: false };
+        let mut newer = CompletionRequest { id: "a".into(), title: Some("A".into()), bypass_cache: true };
+        assert!(check.can_share(&newer));
+        assert!(!newer.can_share(&newer));
+        newer.bypass_cache = false;
+        assert!(!check.can_share(&newer));
+        newer.bypass_cache = true;
+        newer.id = "b".into();
+        assert!(!check.can_share(&newer));
     }
 
     #[test]

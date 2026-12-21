@@ -102,6 +102,7 @@ pub enum ResolveSource {
     InnerTubeIos,
     InnerTubeAndroidVr,
     YtDlp,
+    YtDlpNoJs,
     YtDlpMusic,
     YtDlpEmbedded,
     YtDlpMweb,
@@ -224,6 +225,7 @@ pub struct Resolver {
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
     cache: UrlCache,
+    preferred_audio: Option<(ResolveSource, bool)>,
     session: Option<PlaybackSession>,
     pot_plugin_dir: Option<String>,
     pot_server_home: Option<String>,
@@ -247,6 +249,7 @@ impl Resolver {
             client,
             runtime,
             cache: UrlCache::new(),
+            preferred_audio: None,
             session: None,
             pot_plugin_dir: None,
             pot_server_home: None,
@@ -271,6 +274,7 @@ impl Resolver {
         if self.session != session {
             self.session = session;
             self.cache.clear();
+            self.preferred_audio = None;
         }
     }
 
@@ -279,6 +283,18 @@ impl Resolver {
         &mut self,
         request: ResolveRequest<'_>,
     ) -> std::result::Result<ResolvedStream, ResolveError> {
+        self.resolve_cancellable(request, &|| false)
+    }
+
+    /// Drop pending HTTP requests and stop helper work when superseded.
+    pub fn resolve_cancellable(
+        &mut self,
+        request: ResolveRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<ResolvedStream, ResolveError> {
+        if cancelled() {
+            return Err(ResolveError::from_message("superseded"));
+        }
         if request.bypass_cache {
             self.invalidate(request.video_id);
         } else if let Some(mut hit) = self.cache.get(request.video_id) {
@@ -286,7 +302,7 @@ impl Resolver {
             return Ok(hit);
         }
 
-        let stream = self.resolve_uncached(request.video_id)?;
+        let stream = self.resolve_uncached(request.video_id, cancelled)?;
         self.cache
             .insert(request.video_id.to_string(), stream.clone());
         Ok(stream)
@@ -303,6 +319,18 @@ impl Resolver {
         &mut self,
         request: ResolveRequest<'_>,
     ) -> std::result::Result<ResolvedStream, ResolveError> {
+        self.resolve_fast_cancellable(request, &|| false)
+    }
+
+    /// Drop pending HTTP requests and stop helper work when superseded.
+    pub fn resolve_fast_cancellable(
+        &mut self,
+        request: ResolveRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<ResolvedStream, ResolveError> {
+        if cancelled() {
+            return Err(ResolveError::from_message("superseded"));
+        }
         if request.bypass_cache {
             self.invalidate(request.video_id);
         } else if let Some(mut hit) = self.cache.get(request.video_id) {
@@ -310,11 +338,13 @@ impl Resolver {
             return Ok(hit);
         }
 
-        resolve_player(
+        resolve_native(
             &self.runtime,
             &self.client,
             self.session.as_ref(),
             request.video_id,
+            false,
+            cancelled,
         )
         .map_err(|error| ResolveError::from_message(format!("{error:#}")))
     }
@@ -346,11 +376,12 @@ impl Resolver {
     }
 
     fn resolve_uncached(
-        &self,
+        &mut self,
         video_id: &str,
+        cancelled: &dyn Fn() -> bool,
     ) -> std::result::Result<ResolvedStream, ResolveError> {
-        if let Ok(fast) = resolve_complete_player(
-            &self.runtime, &self.client, self.session.as_ref(), video_id,
+        if let Ok(fast) = resolve_native(
+            &self.runtime, &self.client, self.session.as_ref(), video_id, true, cancelled,
         )
         {
             return Ok(fast);
@@ -358,16 +389,19 @@ impl Resolver {
 
         let mut first_error = None;
         let mut progressive_fallback = None;
-        // The native path above already gave complete Premium AAC its quick
-        // chance. Embedded playback is the first fallback because it currently
-        // serves the same AAC representation whole; Music remains the broadest
-        // compatibility fallback for art tracks. Each process gets only a slice
-        // of the overall budget, so one stalled client cannot starve the rest.
+        // Prefer verified audio-only results. Preserve the Music budget
+        // and never promote a muxed or token-provider fallback.
         let mut attempts = Vec::new();
-        // Embedded playback currently yields complete itag 140 URLs without a
-        // GVS proof-of-origin token. It costs a player-JS round trip, but this
-        // runs behind audio already playing and preserves the native stream's
-        // quality at handoff.
+        // Some tracks have complete AAC without a JS runtime. Try this
+        // small process first, retaining the normal cascade on any failure.
+        attempts.push((
+            None,
+            "https://www.youtube.com/watch?v=",
+            AUDIO_FORMAT,
+            &["--no-js-runtimes"] as &[&str],
+            ResolveSource::YtDlpNoJs,
+            false,
+        ));
         attempts.push((
             None,
             "https://www.youtube.com/watch?v=",
@@ -424,8 +458,18 @@ impl Resolver {
             ResolveSource::YtDlpMusic,
             false,
         ));
+        let preferred = self.preferred_audio.unwrap_or((ResolveSource::YtDlpNoJs, false));
+        if let Some(i) = attempts.iter().position(|(session, _, format, _, source, _)|
+            *format == AUDIO_FORMAT && (*source, session.is_some()) == preferred)
+        {
+            attempts[..=i].rotate_right(1);
+        }
         let fallback_started = Instant::now();
-        for (session, watch_url, format, flags, source, uses_pot) in attempts {
+        let mut attempts = std::collections::VecDeque::from(attempts);
+        let mut retried_light = false;
+        while let Some(attempt) = attempts.pop_front() {
+            let (session, watch_url, format, flags, source, uses_pot) = attempt;
+            if cancelled() { return Err(ResolveError::from_message("superseded")); }
             let remaining = FALLBACK_BUDGET.saturating_sub(fallback_started.elapsed());
             if remaining.is_zero() {
                 break;
@@ -438,16 +482,17 @@ impl Resolver {
             if attempt_budget.is_zero() {
                 continue;
             }
-            let timeout = attempt_budget.min(if uses_pot {
-                POT_ATTEMPT_TIMEOUT
-            } else {
-                ATTEMPT_TIMEOUT
+            let timeout = attempt_budget.min(match source {
+                ResolveSource::YtDlpNoJs => Duration::from_secs(5),
+                ResolveSource::YtDlpMweb => POT_ATTEMPT_TIMEOUT,
+                _ => ATTEMPT_TIMEOUT,
             });
             let candidate = resolve_yt_dlp_as(
                 (
                     &self.bin,
                     self.js_runtime.as_deref(),
                     timeout,
+                    cancelled,
                     uses_pot.then(|| {
                         (
                             self.pot_plugin_dir.as_deref().unwrap_or_default(),
@@ -465,14 +510,30 @@ impl Resolver {
             match candidate {
                 Ok(stream) => {
                     if uses_pot {
-                        thread::sleep(POT_ACTIVATION_DELAY);
+                        let start = Instant::now();
+                        while start.elapsed() < POT_ACTIVATION_DELAY && !cancelled() {
+                            thread::sleep(PROCESS_POLL);
+                        }
                     }
-                    if !serves_whole_file(&self.runtime, &self.client, &stream.url) {
+                    let light = source == ResolveSource::YtDlpNoJs;
+                    if !probe(&self.runtime, &self.client, &stream.url, true, cancelled)
+                        || (light && !probe(&self.runtime, &self.client, &stream.url, false, cancelled))
+                    {
+                        // A new extraction may return a different media host.
+                        // Retry only a refused URL, never a missing format or
+                        // a helper error. Leave time for the regular cascade.
+                        if light && !retried_light && fallback_started.elapsed() < Duration::from_secs(5) {
+                            retried_light = true;
+                            attempts.push_front(attempt);
+                        }
                         continue;
                     }
                     if stream.format.itag == Some(18) {
                         progressive_fallback.get_or_insert(stream);
                     } else {
+                        if format == AUDIO_FORMAT && !uses_pot {
+                            self.preferred_audio = Some((source, session.is_some()));
+                        }
                         return Ok(stream);
                     }
                 }
@@ -581,48 +642,45 @@ pub fn resolve_player(
     session: Option<&PlaybackSession>,
     video_id: &str,
 ) -> Result<ResolvedStream> {
+    resolve_native(runtime, client, session, video_id, false, &|| false)
+}
+
+fn resolve_native(
+    runtime: &tokio::runtime::Runtime,
+    client: &reqwest::Client,
+    session: Option<&PlaybackSession>,
+    video_id: &str,
+    complete: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ResolvedStream> {
+    let candidates = session.map(|s| (&AUTHENTICATED_CLIENT, Some(s)))
+        .into_iter().chain(CLIENTS.iter().map(|identity| (identity, None)));
     let mut last = None;
-    if let Some(session) = session {
-        match resolve_player_as(
-            runtime,
-            client,
-            &AUTHENTICATED_CLIENT,
-            Some(session),
-            video_id,
-        ) {
-            Ok(stream) if starts_serving(runtime, client, &stream.url) => return Ok(stream),
-            Ok(_) => last = Some(anyhow::anyhow!("native audio URL refused its opening bytes")),
-            Err(e) => last = Some(e),
-        }
-    }
-    for identity in CLIENTS {
-        match resolve_player_as(runtime, client, identity, None, video_id) {
-            Ok(stream) if starts_serving(runtime, client, &stream.url) => return Ok(stream),
-            Ok(_) => last = Some(anyhow::anyhow!("native audio URL refused its opening bytes")),
-            Err(e) => last = Some(e),
+    for (identity, session) in candidates {
+        if cancelled() { bail!("superseded"); }
+        match resolve_player_as(runtime, client, identity, session, video_id, cancelled) {
+            Ok(stream) if probe(runtime, client, &stream.url, complete, cancelled) => return Ok(stream),
+            Ok(_) => last = Some(anyhow::anyhow!("native audio URL refused requested bytes")),
+            Err(error) => last = Some(error),
         }
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("no player clients are configured")))
 }
 
-/// Try every native client before invoking a subprocess. A capped answer from
-/// the first client must not hide a complete audio stream from another one.
-fn resolve_complete_player(
+fn wait_for<T>(
     runtime: &tokio::runtime::Runtime,
-    client: &reqwest::Client,
-    session: Option<&PlaybackSession>,
-    video_id: &str,
-) -> Result<ResolvedStream> {
-    let candidates = session.map(|session| (&AUTHENTICATED_CLIENT, Some(session)))
-        .into_iter().chain(CLIENTS.iter().map(|identity| (identity, None)));
-    for (identity, session) in candidates {
-        if let Ok(stream) = resolve_player_as(runtime, client, identity, session, video_id)
-            && serves_whole_file(runtime, client, &stream.url)
-        {
-            return Ok(stream);
+    work: impl Future<Output = T>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<T> {
+    runtime.block_on(async {
+        let mut work = std::pin::pin!(work);
+        while !cancelled() {
+            if let Ok(value) = tokio::time::timeout(PROCESS_POLL, &mut work).await {
+                return Some(value);
+            }
         }
-    }
-    bail!("no native client serves complete audio for {video_id}")
+        None
+    })
 }
 
 fn resolve_player_as(
@@ -631,6 +689,7 @@ fn resolve_player_as(
     identity: &PlayerClient,
     session: Option<&PlaybackSession>,
     video_id: &str,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<ResolvedStream> {
     let mut client = serde_json::json!({
         "clientName": identity.name,
@@ -649,7 +708,7 @@ fn resolve_player_as(
     }))
     .context("could not encode the player API request")?;
 
-    let raw = runtime.block_on(async {
+    let raw = wait_for(runtime, async {
         let mut request = http
             .post(PLAYER_URL)
             .header(reqwest::header::USER_AGENT, identity.user_agent)
@@ -665,7 +724,7 @@ fn resolve_player_as(
                 );
         }
         request.send().await?.error_for_status()?.bytes().await
-    })?;
+    }, cancelled).context("superseded")??;
     let response: PlayerResponse =
         serde_json::from_slice(&raw).context("player API returned unexpected JSON")?;
     if response.playability_status.status != "OK" {
@@ -708,8 +767,10 @@ fn pick_audio(formats: &[Format]) -> Option<(&str, u32)> {
         .and_then(|format| Some((format.url.as_deref()?, format.itag)))
 }
 
+type Helper<'a> = (&'a str, Option<&'a str>, Duration, &'a dyn Fn() -> bool, Option<(&'a str, &'a str)>);
+
 fn resolve_yt_dlp_as(
-    tool: (&str, Option<&str>, Duration, Option<(&str, &str)>),
+    tool: Helper<'_>,
     session: Option<&PlaybackSession>,
     video_id: &str,
     watch_url: &str,
@@ -717,10 +778,10 @@ fn resolve_yt_dlp_as(
     extra: &[&str],
     source: ResolveSource,
 ) -> Result<ResolvedStream> {
-    let (bin, js_runtime, timeout, pot_provider) = tool;
+    let (bin, js_runtime, timeout, cancelled, pot_provider) = tool;
     let cookie_jar = session.map(SessionJar::create).transpose()?;
     let mut command = command(bin);
-    if let Some(runtime) = js_runtime {
+    if let Some(runtime) = js_runtime.filter(|_| source != ResolveSource::YtDlpNoJs) {
         command.args(["--no-js-runtimes", "--js-runtimes", runtime]);
     }
     let provider_arg = pot_provider
@@ -756,6 +817,11 @@ fn resolve_yt_dlp_as(
             .is_some()
         {
             break;
+        }
+        if cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("superseded");
         }
         if started.elapsed() >= timeout {
             let _ = child.kill();
@@ -872,16 +938,20 @@ pub fn serves_whole_file(
     client: &reqwest::Client,
     url: &str,
 ) -> bool {
-    let length = content_length(url);
-    let last = match length {
-        Some(size) => size.saturating_sub(1),
-        None => CAP_BYTES,
-    };
-    runtime.block_on(serves_byte(client, url, last, length.is_none()))
+    probe(runtime, client, url, true, &|| false)
 }
 
-fn starts_serving(runtime: &tokio::runtime::Runtime, client: &reqwest::Client, url: &str) -> bool {
-    runtime.block_on(serves_byte(client, url, 0, false))
+fn probe(
+    runtime: &tokio::runtime::Runtime,
+    client: &reqwest::Client,
+    url: &str,
+    complete: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> bool {
+    let length = content_length(url);
+    let at = if complete { length.map_or(CAP_BYTES, |size| size.saturating_sub(1)) } else { 0 };
+    wait_for(runtime, serves_byte(client, url, at, complete && length.is_none()), cancelled)
+        .unwrap_or(false)
 }
 
 async fn serves_byte(client: &reqwest::Client, url: &str, at: u64, unknown_length: bool) -> bool {
@@ -1085,8 +1155,8 @@ mod tests {
         });
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
-        assert!(!starts_serving(&runtime, &client, &url));
-        assert!(starts_serving(&runtime, &client, &url));
+        assert!(!probe(&runtime, &client, &url, false, &|| false));
+        assert!(probe(&runtime, &client, &url, false, &|| false));
         server.join().unwrap();
     }
 
@@ -1105,19 +1175,34 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_native_work_drops_an_unfinished_request() {
+        let resolver = Resolver::new("unused").unwrap();
+        let polled = std::cell::Cell::new(false);
+        let work = async {
+            polled.set(true);
+            std::future::pending::<()>().await
+        };
+        assert!(wait_for(&resolver.runtime, work, &|| polled.get()).is_none());
+    }
+
+    #[test]
     fn changing_the_playback_session_clears_cached_urls() {
         let mut resolver = Resolver::new("yt-dlp").expect("resolver should build");
         resolver
             .cache
             .insert("track".into(), candidate("anonymous"));
 
+        resolver.preferred_audio = Some((ResolveSource::YtDlp, false));
         resolver.set_session(Some(PlaybackSession::new("SAPISID=x", "x")));
+        assert!(resolver.preferred_audio.is_none());
         assert!(resolver.cache.get("track").is_none());
 
         resolver
             .cache
             .insert("track".into(), candidate("signed-in"));
+        resolver.preferred_audio = Some((ResolveSource::YtDlp, false));
         resolver.set_session(Some(PlaybackSession::new("SAPISID=x", "x")));
+        assert_eq!(resolver.preferred_audio, Some((ResolveSource::YtDlp, false)));
         assert!(
             resolver.cache.get("track").is_some(),
             "unchanged session cleared the cache"
@@ -1236,7 +1321,7 @@ mod tests {
         let resolver = Resolver::new("yt-dlp").unwrap();
         for id in ids.split(',') {
             for identity in CLIENTS {
-                match resolve_player_as(&resolver.runtime, &resolver.client, identity, None, id) {
+                match resolve_player_as(&resolver.runtime, &resolver.client, identity, None, id, &|| false) {
                     Ok(stream) => println!("{id} {}: itag {:?}, complete {}", identity.name,
                         stream.format.itag, serves_whole_file(&resolver.runtime, &resolver.client, &stream.url)),
                     Err(error) => println!("{id} {}: {error}", identity.name),
@@ -1254,7 +1339,7 @@ mod tests {
         let id = std::env::var("MTUI_VIDEO_ID").unwrap_or_else(|_| "nNN88hijp-o".into());
         let resolver = Resolver::new(&bin).expect("resolver should build");
         let stream = resolve_yt_dlp_as(
-            (&bin, None, POT_ATTEMPT_TIMEOUT, Some((&plugin, &server))),
+            (&bin, None, POT_ATTEMPT_TIMEOUT, &|| false, Some((&plugin, &server))),
             None,
             &id,
             "https://www.youtube.com/watch?v=",
