@@ -101,7 +101,7 @@ impl fmt::Display for StreamFault {
 const REFRESH_WAIT: Duration = Duration::from_secs(30);
 
 /// How often the waiting downloader looks for the URL it asked for.
-const REFRESH_POLL: Duration = Duration::from_millis(100);
+const REFRESH_POLL: Duration = Duration::from_millis(25);
 
 /// The link between a running download and the player that owns it.
 ///
@@ -132,7 +132,7 @@ const REFRESH_POLL: Duration = Duration::from_millis(100);
 /// rejects a capped URL before a note is played; this is what stops a track
 /// dying silently when that probe is wrong.
 #[derive(Debug, Clone, Default)]
-pub struct StreamLink(Arc<Mutex<LinkState>>);
+pub struct StreamLink(Arc<Mutex<LinkState>>, Arc<AtomicU64>);
 
 #[derive(Debug, Default)]
 struct LinkState {
@@ -185,6 +185,16 @@ impl Drop for SeekGuard {
 }
 
 impl StreamLink {
+    // This clock belongs to a single stream. Only real PCM frames consumed
+    // by the mixer advance it, even when the device is being fed silence.
+    pub(super) fn set_played(&self, frames: u64, rate: u32) {
+        self.1.store(frames.saturating_mul(1_000_000) / u64::from(rate), Ordering::Relaxed);
+    }
+
+    pub(super) fn played(&self) -> Duration {
+        Duration::from_micros(self.1.load(Ordering::Relaxed))
+    }
+
     pub(super) fn set_identity(&self, id: &str, format: mtui_resolver::AudioFormat, url: &str) {
         if let Ok(mut state) = self.0.lock() {
             state.identity = Some(StreamIdentity { id: id.into(), format, url: url.into() });

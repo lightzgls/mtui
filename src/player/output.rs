@@ -95,11 +95,15 @@ pub(super) fn switch(
         let (decoder, total, link) = open_stream(runtime, &url, true)?;
         let from = track
             .as_ref()
-            .map(|cur| cur.resume_at(player.get_pos()))
+            .map(|cur| cur.resume_at(cur.link.played()))
             .unwrap_or_default();
-        stage_source(&next_player, decoder, from);
+        let guard = link.begin_seek(runtime, SEEK_TIMEOUT);
+        let source = decoder.skip_duration(from);
+        drop(guard);
+        anyhow::ensure!(!link.cancelled(), "audio output switch interrupted");
+        stage_source(&next_player, pcm::Pcm::prepare(source, &link)?);
         if let Some(cur) = track.as_mut() {
-            cur.link.decline();
+            cur.link.cancel();
             cur.link = link;
             if total.is_some() {
                 cur.total = total;
@@ -122,9 +126,9 @@ pub(super) fn switch(
 }
 
 /// Prepare the replacement silently, including when the song was already paused.
-fn stage_source<S: Source + Send + 'static>(player: &rodio::Player, source: S, from: Duration) {
+fn stage_source<S: Source + Send + 'static>(player: &rodio::Player, source: S) {
     player.pause();
-    player.append(source.skip_duration(from));
+    player.append(source);
 }
 
 const CHECK: Duration = Duration::from_secs(1);
@@ -328,7 +332,7 @@ mod tests {
                 .map(|i| (i / 1000) as f32 / 10.0)
                 .collect::<Vec<_>>(),
         );
-        stage_source(&player, source, Duration::from_secs(3));
+        stage_source(&player, source.skip_duration(Duration::from_secs(3)));
         assert!(player.is_paused());
         assert_eq!(player.volume(), 0.5);
         assert!(

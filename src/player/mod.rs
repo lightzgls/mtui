@@ -9,6 +9,7 @@ pub mod backend;
 pub mod chunked;
 mod decoder;
 mod output;
+mod pcm;
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -559,7 +560,7 @@ fn run(
     // Wake at least every TICK even with no commands pending, so the published
     // position stays live and end-of-track is noticed. A purely command-driven
     // loop would freeze the clock the moment the queue went quiet.
-    const TICK: Duration = Duration::from_millis(250);
+    const TICK: Duration = Duration::from_millis(50);
 
     // Mirrored rather than read back out of the snapshot, so the tick below can
     // branch on the state without taking the lock the UI is reading through.
@@ -578,9 +579,10 @@ fn run(
     let mut asked_for_url = false;
 
     loop {
+        let interval = if state == PlayState::Playing { TICK } else { Duration::from_millis(250) };
         let cmd = match queued.pop_front() {
             Some(cmd) => Some(cmd),
-            None => match rx.recv_timeout(TICK) {
+            None => match rx.recv_timeout(interval) {
                 Ok(cmd) => Some(cmd),
                 Err(RecvTimeoutError::Timeout) => None,
                 // The Player handle was dropped; nothing can command us again.
@@ -630,7 +632,13 @@ fn run(
                                 continue;
                             }
                             link.set_identity(&id, format, &url);
-                            if play_source(&runtime, &player, decoder, &link, Duration::ZERO).is_err() {
+                            if let Err(error) = play_source(&runtime, &player, decoder, &link, Duration::ZERO, false) {
+                                if !link.cancelled() {
+                                    player.stop();
+                                    track = None;
+                                    state = PlayState::Idle;
+                                    set_error(&snapshot, format!("{error:#}"));
+                                }
                                 continue;
                             }
                             track = Some(Track {
@@ -693,7 +701,6 @@ fn run(
                     let paused = state == PlayState::Paused;
                     let can_splice = same_representation(cur.format, format)
                         && same_file(&cur.url, &url);
-                    cur.url = url;
 
                     // The stream is still running and only wants a signature
                     // that is still honoured. Handing the URL straight down to
@@ -706,8 +713,9 @@ fn run(
                     // waiting behind a URL that has been replaced.
                     if can_splice
                         && cur.link.wants_url().is_some()
-                        && cur.link.supply_url(&cur.url)
+                        && cur.link.supply_url(&url)
                     {
+                        cur.url = url;
                         continue;
                     }
 
@@ -715,22 +723,19 @@ fn run(
                     // the same offset in another. End the downloader's wait and
                     // rebuild from track time instead of splicing the files.
                     cur.link.decline();
-                    cur.format = format;
                     cur.replacement = None;
-
-                    let url = cur.url.clone();
-                    match start_stream(&runtime, &player, &url, from, (&cur.id, format)) {
-                        Ok((total, link)) => {
-                            // The fresh stream reports its own faults, and its
-                            // own length -- a re-resolve can land on a
-                            // different itag, and the old figure would then be
-                            // the wrong thing to measure the end against.
-                            if let Some(cur) = track.as_mut() {
-                                cur.commit_stream(total, link, from);
-                            }
-                            if paused {
-                                player.pause();
-                            }
+                    // Buffered audio keeps advancing while a different encoding
+                    // opens. Sample the outgoing clock after that network wait.
+                    let result = if matches!(state, PlayState::Playing | PlayState::Paused) {
+                        replace_running_stream(&runtime, &player, &mut track, url, format, paused)
+                    } else {
+                        cur.url = url;
+                        cur.format = format;
+                        start_stream(&runtime, &player, &cur.url, from, (&cur.id, format), paused)
+                            .map(|(total, link)| cur.commit_stream(total, link, from))
+                    };
+                    match result {
+                        Ok(()) => {
                             state = set_state(&snapshot, if paused {
                                 PlayState::Paused
                             } else {
@@ -858,7 +863,7 @@ fn run(
         let drained = player.empty();
         if let Some(cur) = track.as_mut() {
             if !drained {
-                cur.played_to(cur.offset + player.get_pos());
+                cur.played_to(cur.offset + cur.link.played());
             }
             if !drained {
                 cur.note_progress();
@@ -1047,13 +1052,10 @@ fn replace_running_stream(
     let Some(cur) = track.as_mut() else {
         return Ok(());
     };
-    let from = cur.resume_at(player.get_pos());
-    cur.link.cancel();
+    let from = cur.resume_at(cur.link.played());
     link.set_identity(&cur.id, format, &url);
-    play_source(runtime, player, decoder, &link, from)?;
-    if paused {
-        player.pause();
-    }
+    play_source(runtime, player, decoder, &link, from, paused)?;
+    cur.link.cancel();
     cur.url = url;
     cur.format = format;
     cur.commit_stream(total, link, from);
@@ -1154,6 +1156,7 @@ fn rebuild(
     let url = cur.url.clone();
     let id = cur.id.clone();
     cur.link.cancel();
+    player.stop();
 
     update(snapshot, |s| {
         s.state = PlayState::Buffering;
@@ -1161,7 +1164,7 @@ fn rebuild(
     });
 
     let paused = player.is_paused();
-    match start_stream(runtime, player, &url, from, (&cur.id, cur.format)) {
+    match start_stream(runtime, player, &url, from, (&cur.id, cur.format), paused) {
         Ok((total, link)) => {
             // The old stream's log described a stream that no longer exists.
             // Leaving it in place would let a fault from before the seek decide
@@ -1169,7 +1172,6 @@ fn rebuild(
             if let Some(cur) = track.as_mut() {
                 cur.commit_stream(total, link, from);
             }
-            if paused { player.pause(); }
             set_state(snapshot, if paused { PlayState::Paused } else { PlayState::Playing })
         }
         Err(e) => {
@@ -1293,6 +1295,7 @@ fn play_source(
     decoder: decoder::AacDecoder,
     link: &StreamLink,
     skip: Duration,
+    paused: bool,
 ) -> Result<()> {
     let guard = link.begin_seek(runtime, SEEK_TIMEOUT);
     // Winding happens before touching rodio. Waiting for the audio callback's
@@ -1307,9 +1310,11 @@ fn play_source(
         anyhow::bail!(if link.seek_timed_out() { "seek timed out" } else { "seek interrupted" });
     }
     // Replace whatever was playing; rodio queues appended sources otherwise.
+    let source = pcm::Pcm::prepare(source, link)?;
     player.stop();
+    if paused { player.pause(); }
     player.append(source);
-    player.play();
+    if !paused { player.play(); }
     Ok(())
 }
 
@@ -1321,10 +1326,11 @@ fn start_stream(
     url: &str,
     skip: Duration,
     identity: (&str, AudioFormat),
+    paused: bool,
 ) -> Result<(Option<Duration>, StreamLink)> {
     let (decoder, total, link) = open_stream(runtime, url, true)?;
     link.set_identity(identity.0, identity.1, url);
-    play_source(runtime, player, decoder, &link, skip)?;
+    play_source(runtime, player, decoder, &link, skip, paused)?;
     Ok((total, link))
 }
 
@@ -1373,6 +1379,7 @@ mod tests {
         let server = thread::spawn(move || {
             while !server_done.load(Ordering::Relaxed) {
                 let Ok((mut socket, _)) = listener.accept() else { thread::sleep(Duration::from_millis(5)); continue; };
+                socket.set_nonblocking(false).unwrap();
                 socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut request = [0; 4096];
                 let read = socket.read(&mut request).unwrap_or(0);
