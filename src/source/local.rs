@@ -42,3 +42,72 @@ pub(crate) fn open(id: &str) -> Result<std::fs::File> {
         .context("Local song moved or deleted")?;
     Ok(std::fs::File::open(path)?)
 }
+
+mod storage;
+pub(crate) use storage::*;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore = "Plays local fixture files at zero volume using an audio device"]
+    fn offline_fixture_playback() {
+        use crate::player::{Command, Player, PlayerEvent};
+        assert!(std::env::var_os("MTUI_MUSIC_DIR").is_some());
+        let library = scan().unwrap();
+        let rows = library.rows;
+        assert!(!rows.is_empty());
+        let player = Player::spawn(0.0, None).unwrap();
+        for song in rows {
+            let start = Instant::now();
+            player
+                .send(Command::Play {
+                    url: library
+                        .saved
+                        .get(&song.id)
+                        .map_or_else(|| song.id.clone(), |e| e.key.clone()),
+                    title: song.title.clone(),
+                    id: song.id.clone(),
+                    format: mtui_resolver::AudioFormat { itag: None },
+                })
+                .unwrap();
+            let mut duration = None;
+            let damaged =
+                song.title == "truncated-test" && std::env::var_os("MTUI_TEST_TRUNCATED").is_some();
+            loop {
+                if let Some(ev) = player.poll_event() {
+                    match ev {
+                        PlayerEvent::LocalDuration {
+                            id,
+                            duration: total,
+                        } if id == song.id => duration = Some(total),
+                        PlayerEvent::NeedsUrl { .. } => panic!("local file requested network"),
+                        _ => {}
+                    }
+                }
+                let snap = player.snapshot();
+                if damaged && snap.error.is_some() {
+                    println!("corrupt fixture rejected locally");
+                    break;
+                }
+                assert!(snap.error.is_none(), "{:?}", snap.error);
+                if !damaged
+                    && duration.is_some()
+                    && snap.title == song.title
+                    && snap.position >= Duration::from_millis(200)
+                {
+                    println!("played {} {:?}", song.title, duration);
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "timeout {:?}",
+                    snap.position
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            player.send(Command::Stop).unwrap();
+        }
+    }
+}

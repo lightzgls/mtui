@@ -749,6 +749,7 @@ impl Journal {
         let mut stats: HashMap<String, Ranked> = HashMap::new();
 
         for play in &self.plays {
+            if play.id.starts_with("local:") { continue; }
             let entry = stats.entry(play.id.clone()).or_insert_with(|| Ranked {
                 track: Track {
                     id: play.id.clone(),

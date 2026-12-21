@@ -470,7 +470,18 @@ async fn read(client: &reqwest::Client, url: &str, timeout: Duration) -> Result<
 /// different pictures from the same code: the cover pane wants every pixel
 /// YouTube has, and a card tile drawn thirty pixels across wants a fraction of
 /// one -- see [`crate::terminal::graphics::art::EDGE`].
-fn decode(jpeg: &[u8], edge: u32) -> Result<Cover> {
+pub(super) fn download_jpeg(id: &str, artwork: Option<&str>) -> Option<Vec<u8>> {
+    let mut bytes = None;
+    fetch_preferred(id, artwork, SIZES, None, |url, timeout| {
+        let body = get(&sized_art_url(url, 512), timeout, None)?;
+        let cover = decode(&body, 128)?;
+        bytes = Some(body);
+        Ok(cover)
+    }).ok()?;
+    bytes
+}
+
+pub(super) fn decode(jpeg: &[u8], edge: u32) -> Result<Cover> {
     let mut decoder = jpeg_decoder::Decoder::new(jpeg);
     decoder.read_info().context("thumbnail has no readable JPEG header")?;
     let header = decoder.info().context("thumbnail carried no frame header")?;

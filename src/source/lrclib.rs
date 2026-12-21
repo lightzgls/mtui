@@ -212,7 +212,7 @@ fn synced(record: &Value) -> Option<Vec<TimedLine>> {
 /// points, which is how a repeated chorus is written. Metadata tags share the
 /// bracket syntax (`[ar:]`, `[length:]`) and are skipped by simply not parsing
 /// as a time, which needs no list of tag names to keep up to date.
-fn parse_lrc(text: &str) -> Vec<TimedLine> {
+pub(super) fn parse_lrc(text: &str) -> Vec<TimedLine> {
     const MAX_INPUT_CUES: usize = MAX_TIMED_LINES * 4;
     const MAX_LINE_BYTES: usize = 1024;
     let mut lines = Vec::new();

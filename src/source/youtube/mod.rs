@@ -131,7 +131,7 @@ pub fn extract_video_id(input: &str) -> Option<String> {
     is_video_id(candidate).then(|| candidate.to_string())
 }
 
-fn is_video_id(s: &str) -> bool {
+pub(super) fn is_video_id(s: &str) -> bool {
     s.len() == 11
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
