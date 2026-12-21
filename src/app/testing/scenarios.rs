@@ -528,6 +528,27 @@ fn home_card_streams_downloaded_song_and_offline_panels_fetch_on_demand() {
     assert!(requests.try_iter().any(|r| matches!(r, Request::Comments { video_id } if video_id == song.id)));
 }
 
+#[test]
+fn manage_download_defaults_to_close_and_removal_needs_explicit_selection() {
+    let (mut app, _driver, _requests) = fixture();
+    let song = track(0);
+    app.downloads.saved.insert(song.id.clone(), crate::source::local::Entry {
+        key: "local:fixture".into(), bytes: 1, path: Default::default(), managed: true,
+        track: song.clone(),
+    });
+    app.downloads.chosen = Some(song);
+    app.open_menu(MenuPage::ManageDownload);
+    let menu = app.menu.as_ref().unwrap();
+    let labels: Vec<_> = menu.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(!labels.iter().any(|l| l.contains("Keep download")));
+    assert_eq!(labels.last().copied(), Some("Remove download"));
+    assert_eq!(menu.items[menu.selected].label, "Close");
+
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+    assert!(app.menu.is_none());
+    assert!(app.downloads.saved.contains_key("song-0"));
+}
+
 fn song_card(index: usize) -> Card {
     Card { title: format!("Song {index}"), subtitle: "Song • Artist".into(), art: None,
         duration: Some(Duration::from_secs(240)), artist_ref: None, additional_artists: Vec::new(),

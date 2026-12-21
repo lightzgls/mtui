@@ -194,7 +194,7 @@ impl App {
                     MenuAction::Dismiss,
                 ));
                 items.push(MenuItem::action(
-                    "Keep download",
+                    "Close",
                     None,
                     true,
                     None,
