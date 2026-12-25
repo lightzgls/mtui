@@ -291,6 +291,8 @@ impl App {
         }
         if !app.scanning_music() { app.scan_music(); }
         app.remember_view = true;
+        // Restored songs wait for the user, so nothing is downloading yet.
+        std::thread::spawn(crate::source::local::remove_leftovers);
         app.watch_download_space();
         app.watch_converter();
         app.restore_saved_downloads();

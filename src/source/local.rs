@@ -88,8 +88,10 @@ pub(crate) fn open(id: &str) -> Result<std::fs::File> {
     Ok(std::fs::File::open(path)?)
 }
 
+mod leftovers;
 mod space;
 mod storage;
+pub(crate) use leftovers::remove_leftovers;
 pub(crate) use space::*;
 pub(crate) use storage::*;
 #[cfg(test)]

@@ -716,7 +716,7 @@ fn fetch_audio(
     let mut forbidden = false;
     for attempt in 1..=3 {
         let stage = tempfile::Builder::new()
-            .prefix(".mtui-")
+            .prefix(super::leftovers::STAGE_PREFIX)
             .tempdir_in(root)
             .context("Could not create a temporary download folder")?;
         // Use the same arguments but a fresh folder after a failed process.

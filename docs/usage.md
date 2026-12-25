@@ -701,7 +701,9 @@ pause if the drive fills up later.
 Closing MTUI keeps the waiting and failed songs in `download-queue.json` in the
 configuration directory. The next start shows them as paused. Choose **Resume
 downloads** in the menu, or press `p` in the Downloads panel, to continue. A
-song interrupted by closing starts again from the beginning.
+song interrupted by closing starts again from the beginning. When MTUI starts, it
+removes unfinished `.mtui-` folders from the download folder if they have not
+changed for an hour and hold only its own download files.
 
 Choose M4A (original AAC), MP3 (320 kbps) or FLAC. Conversion from AAC to
 FLAC cannot restore lost audio detail.
