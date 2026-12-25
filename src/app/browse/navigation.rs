@@ -58,7 +58,7 @@ pub(in crate::app) struct TrackPage {
 #[derive(Debug, Clone)]
 pub(in crate::app) enum HistoryEntry {
     Library { cursor: library::Cursor, status: String },
-    ListeningHistory(super::listening_history::State),
+    ListeningHistory(Box<super::listening_history::State>),
     Home {
         status: String,
     },
@@ -202,7 +202,7 @@ impl App {
     pub(in crate::app) fn current_page(&self) -> Option<HistoryEntry> {
         match self.view {
             View::Library => Some(HistoryEntry::Library { cursor: self.library.cursor(), status: self.status.clone() }),
-            View::ListeningHistory => Some(HistoryEntry::ListeningHistory(self.listening_history.clone())),
+            View::ListeningHistory => Some(HistoryEntry::ListeningHistory(Box::new(self.listening_history.clone()))),
             View::Home => Some(HistoryEntry::Home {
                 status: self.status.clone(),
             }),
@@ -260,7 +260,7 @@ impl App {
                 if self.library.connected && !self.library.collection().loaded { self.request_library(false); }
             }
             HistoryEntry::ListeningHistory(state) => {
-                self.listening_history = state;
+                self.listening_history = *state;
                 self.view = View::ListeningHistory;
                 if self.listening_history.local { self.scan_music(); }
                 self.status.clear();
@@ -311,6 +311,9 @@ impl App {
 
 
     pub(in crate::app) fn go_back(&mut self) {
+        if self.offline_tab() && self.listening_history.close_album() {
+            return;
+        }
         if let Some(page) = self.history.pop() {
             self.restore_page(page);
         } else {

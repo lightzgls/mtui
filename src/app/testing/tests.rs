@@ -565,6 +565,14 @@ fn mute_restores_the_last_audible_volume() {
 #[test]
 fn playback_failures_are_reduced_to_actionable_categories() {
     assert_eq!(
+        playback_failure_summary("Sign in to confirm your age. Use --cookies for the authentication."),
+        "this song is age-restricted and could not be played"
+    );
+    assert_eq!(
+        playback_failure_summary("Sign in to confirm you\u{2019}re not a bot. Use --cookies"),
+        "YouTube refused this song for now"
+    );
+    assert_eq!(
         playback_failure_summary("HTTP 403 while reading the signed URL"),
         "YouTube session needs attention"
     );

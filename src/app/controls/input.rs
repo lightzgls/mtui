@@ -40,10 +40,25 @@ pub enum MouseAction {
     OpenListeningHistory,
     FilterOfflineMusic,
     RefreshOfflineMusic,
+    SortOfflineMusic,
+    OpenOfflineAlbum(usize),
+    PlayOfflineAlbum(usize),
+    CloseOfflineAlbum,
     PlayHistoryTrack(usize),
     SelectHistoryTrack(usize),
     OpenPlayer,
     OpenAppMenu,
+    OpenDownloads,
+    CloseDownloads,
+    CancelDownloads,
+    StopDownloads,
+    RetryDownloads,
+    ToggleDownloadPause,
+    CycleParallelDownloads,
+    SelectDownload(usize),
+    RemoveSelectedDownload,
+    DownloadSelectedNext,
+    RetrySelectedDownload,
     EditSearch,
     OpenHomeCard { shelf: usize, card: usize },
     SelectHomeCard { shelf: usize, card: usize },
@@ -263,6 +278,22 @@ impl App {
             }
             return Ok(());
         }
+        if matches!(self.overlay, Overlay::Downloads) {
+            match action {
+                MouseAction::CloseDownloads => self.overlay = Overlay::None,
+                MouseAction::CancelDownloads => self.cancel_downloads(),
+                MouseAction::StopDownloads => self.stop_downloads(),
+                MouseAction::RetryDownloads => self.retry_failed_downloads(),
+                MouseAction::ToggleDownloadPause => self.toggle_download_pause(),
+                MouseAction::CycleParallelDownloads => self.cycle_parallel_downloads(),
+                MouseAction::SelectDownload(index) => self.select_download(index),
+                MouseAction::RemoveSelectedDownload => self.remove_selected_download(),
+                MouseAction::DownloadSelectedNext => self.download_selected_next(),
+                MouseAction::RetrySelectedDownload => self.retry_selected_download(),
+                _ => {}
+            }
+            return Ok(());
+        }
         if self.overlay.is_open() {
             return Ok(());
         }
@@ -331,12 +362,17 @@ impl App {
             MouseAction::OpenListeningHistory => self.open_listening_history(),
             MouseAction::FilterOfflineMusic if self.offline_tab() => self.listening_history.begin_filter(),
             MouseAction::RefreshOfflineMusic if self.offline_tab() => self.refresh_listening_history(),
+            MouseAction::SortOfflineMusic if self.offline_tab() => self.cycle_offline_sort(),
+            MouseAction::OpenOfflineAlbum(index) if self.offline_tab() => self.open_offline_album(index),
+            MouseAction::PlayOfflineAlbum(index) if self.offline_tab() => self.play_offline_album(index),
+            MouseAction::CloseOfflineAlbum if self.offline_tab() => { self.listening_history.close_album(); }
             MouseAction::PlayHistoryTrack(index) if self.view == View::ListeningHistory => self.play_history_track(index),
             MouseAction::SelectHistoryTrack(index) if self.view == View::ListeningHistory => {
-                if index < self.listening_history.rows.len() { self.listening_history.selected = index; }
+                if index < self.listening_history.len() { self.listening_history.selected = index; }
             }
             MouseAction::OpenPlayer => self.open_player(),
             MouseAction::OpenAppMenu => self.toggle_root_menu(),
+            MouseAction::OpenDownloads => self.open_downloads(),
             MouseAction::OpenPageActions if self.mode == Mode::Browse => {
                 self.open_menu(MenuPage::PageActions)
             }
@@ -585,6 +621,10 @@ impl App {
 
     /// A sidebar wheel never changes the browsing page or its search draft.
     pub fn handle_player_panel_scroll(&mut self, tab: Tab, down: bool) -> Result<()> {
+        if matches!(self.overlay, Overlay::Downloads) {
+            self.move_download_selection(if down { 1 } else { -1 });
+            return Ok(());
+        }
         if self.overlay.is_open() || self.menu.is_some() {
             return self.handle_mouse_scroll(down);
         }
@@ -627,6 +667,27 @@ impl App {
                     self.status = String::new();
                 }
             }
+            Overlay::Downloads => match key.code {
+                KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => {
+                    self.shift_selected_download(key.code == KeyCode::Down);
+                }
+                KeyCode::Up | KeyCode::Char('k') => self.move_download_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.move_download_selection(1),
+                KeyCode::PageUp => self.move_download_selection(-10),
+                KeyCode::PageDown => self.move_download_selection(10),
+                KeyCode::Home => self.select_download(0),
+                KeyCode::End => self.select_download(usize::MAX),
+                KeyCode::Char('x') | KeyCode::Char('X') | KeyCode::Delete => self.remove_selected_download(),
+                KeyCode::Char('t') | KeyCode::Char('T') => self.download_selected_next(),
+                KeyCode::Char('p') | KeyCode::Char('P') | KeyCode::Char(' ') => self.toggle_download_pause(),
+                KeyCode::Char('n') | KeyCode::Char('N') => self.cycle_parallel_downloads(),
+                KeyCode::Enter => self.retry_selected_download(),
+                KeyCode::Esc | KeyCode::Char('q') => self.overlay = Overlay::None,
+                KeyCode::Char('c') | KeyCode::Char('C') => self.cancel_downloads(),
+                KeyCode::Char('s') | KeyCode::Char('S') => self.stop_downloads(),
+                KeyCode::Char('r') | KeyCode::Char('R') => self.retry_failed_downloads(),
+                _ => {}
+            },
             Overlay::Settings => {
                 if let Some(intent) = self.preferences.key(key) {
                     self.handle_preferences_intent(intent);

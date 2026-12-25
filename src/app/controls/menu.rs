@@ -110,9 +110,9 @@ impl MenuItem {
             GoHome => Icon::Home,
             OpenLibrary => Icon::Library,
             OpenListeningHistory => Icon::History,
-            PlayHistoryTrack | OpenPlayer | PlaySelectionNext | PlayHomeShelf | PlaySelected | PlayArtistSongs => Icon::Playing,
+            PlayHistoryTrack | PlayOfflineAlbum | OpenPlayer | PlaySelectionNext | PlayHomeShelf | PlaySelected | PlayArtistSongs => Icon::Playing,
             RefreshListeningHistory | RefreshLibrary | RefreshHome | ReloadArtist | RetryTrack => Icon::Refresh,
-            OpenLibrarySelection | OpenHomeSelection | OpenArtistSelection | OpenPageSelection => Icon::Forward,
+            OpenOfflineAlbum | OpenLibrarySelection | OpenHomeSelection | OpenArtistSelection | OpenPageSelection => Icon::Forward,
             OpenLikedMusic | LikePlaying => Icon::Heart,
             SortLibrary => Icon::Sort,
             MoreLibrary | NewPlaylist | MoreArtistSongs => Icon::Plus,
@@ -142,8 +142,8 @@ impl MenuItem {
             ToggleCoverSize => Icon::Artwork,
             SharePlaying => Icon::Share,
             SavePlaying => Icon::Playlist,
-            Dismiss | RemoveDownload | CancelDownloads | RetryFailedDownloads | StartDownload(_) => return None,
-            DownloadPlaying | DownloadSelection | DownloadCollection => Icon::Download,
+            Dismiss | RemoveDownload | CancelDownloads | RetryFailedDownloads | StopDownloads | ToggleDownloadPause | StartDownload(_) => return None,
+            DownloadPlaying | DownloadSelection | DownloadCollection | OpenDownloads => Icon::Download,
             FilterHistory => Icon::Search,
             OfflineMusic => Icon::Library,
             ChooseOutput => Icon::Output,
@@ -189,6 +189,8 @@ pub(in crate::app) enum MenuAction {
     OpenLibrary,
     OpenListeningHistory,
     PlayHistoryTrack,
+    OpenOfflineAlbum,
+    PlayOfflineAlbum,
     RefreshListeningHistory,
     OpenLibrarySelection,
     OpenLikedMusic,
@@ -250,6 +252,9 @@ pub(in crate::app) enum MenuAction {
     DownloadCollection,
     CancelDownloads,
     RetryFailedDownloads,
+    OpenDownloads,
+    StopDownloads,
+    ToggleDownloadPause,
     FilterHistory,
     OfflineMusic,
     ChooseOutput,
@@ -403,11 +408,18 @@ impl App {
 
     pub(in crate::app) fn root_menu_items(&self) -> Vec<MenuItem> {
         let mut items=app_menu_items(self.now.is_some());
+        if self.has_download_activity() {
+            items.push(MenuItem::action("Manage downloads", None, true, Some("Downloads"), MenuAction::OpenDownloads));
+        }
         if self.failed_download_count() > 0 {
             items.push(MenuItem::action(
                 format!("Retry failed downloads ({})", self.failed_download_count()),
                 None, true, Some("Downloads"), MenuAction::RetryFailedDownloads,
             ));
+        }
+        if self.download_stoppable() {
+            items.push(MenuItem::action(self.download_pause_label(), None, true, Some("Downloads"), MenuAction::ToggleDownloadPause));
+            items.push(MenuItem::action("Stop downloading", None, true, Some("Downloads"), MenuAction::StopDownloads));
         }
         if self.download_count()>0{
             items.push(MenuItem::action(format!("Cancel pending downloads ({})",self.download_count()),None,true,Some("Downloads"),MenuAction::CancelDownloads));
@@ -430,8 +442,19 @@ impl App {
     pub(in crate::app) fn page_action_items(&self) -> Vec<MenuItem> {
         let mut items = match self.view {
             View::Library => self.library_action_items(),
+            View::ListeningHistory if self.listening_history.album_list().is_some() => {
+                let ready = self.listening_history.error.is_none() && self.listening_history.len() > 0;
+                vec![
+                    MenuItem::action("Open album", Some("Enter"), ready, Some("Offline music"), MenuAction::OpenOfflineAlbum),
+                    MenuItem::action("Play album", None, ready, None, MenuAction::PlayOfflineAlbum),
+                    MenuItem::action("Change sorting", Some("o"), true, None, MenuAction::SortLibrary),
+                    MenuItem::action("Filter albums", Some("f"), true, None, MenuAction::FilterHistory),
+                    MenuItem::action("Refresh", Some("r"), true, None, MenuAction::RefreshListeningHistory),
+                ]
+            }
             View::ListeningHistory => vec![
                 MenuItem::action("Play selected song", Some("Enter"), !self.page_loading() && self.listening_history.error.is_none() && !self.listening_history.rows.is_empty(), Some(if self.listening_history.local {"Offline music"} else {"Listening history"}), MenuAction::PlayHistoryTrack),
+                MenuItem::action("Change sorting", Some("o"), self.listening_history.local && self.listening_history.opened_album().is_none(), None, MenuAction::SortLibrary),
                 MenuItem::action("Filter songs", Some("f"), !self.page_loading(), None, MenuAction::FilterHistory),
                 MenuItem::action("Refresh", Some("r"), !self.page_loading(), None, MenuAction::RefreshListeningHistory),
             ],
@@ -900,6 +923,9 @@ impl App {
             MenuAction::RefreshListeningHistory => self.refresh_listening_history(),
             MenuAction::OpenLibrarySelection => self.open_library_item(self.library.collection().selected),
             MenuAction::OpenLikedMusic => self.open_liked_music(),
+            MenuAction::OpenOfflineAlbum => self.open_offline_album(self.listening_history.selected),
+            MenuAction::PlayOfflineAlbum => self.play_offline_album(self.listening_history.selected),
+            MenuAction::SortLibrary if self.offline_tab() => self.cycle_offline_sort(),
             MenuAction::SortLibrary => self.cycle_library_sort(),
             MenuAction::MoreLibrary => self.request_library(true),
             MenuAction::RefreshLibrary => self.refresh_library(),
@@ -969,6 +995,9 @@ impl App {
             MenuAction::StartDownload(format) => self.start_download(format),
             MenuAction::DownloadCollection => self.download_collection(),
             MenuAction::CancelDownloads => self.cancel_downloads(),
+            MenuAction::OpenDownloads => self.open_downloads(),
+            MenuAction::StopDownloads => self.stop_downloads(),
+            MenuAction::ToggleDownloadPause => self.toggle_download_pause(),
             MenuAction::RetryFailedDownloads => self.retry_failed_downloads(),
             MenuAction::DownloadPlaying => self.download_playing(),
             MenuAction::DownloadSelection => {

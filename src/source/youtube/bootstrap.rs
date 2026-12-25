@@ -69,6 +69,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_PLAUSIBLE_BYTES: u64 = 1024 * 1024;
 const MIN_DENO_ARCHIVE_BYTES: u64 = 10 * 1024 * 1024;
 
+const UPDATE_MARKER: &str = "yt-dlp.checked";
+const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
 const POT_VERSION: &str = "1.3.2";
 const POT_PLUGIN_URL: &str = "https://github.com/Brainicism/bgutil-ytdlp-pot-provider/releases/download/1.3.2/bgutil-ytdlp-pot-provider.zip";
 const POT_SOURCE_URL: &str =
@@ -176,6 +179,7 @@ pub fn locate() -> Result<YouTube> {
     let ours = YouTube::new(path.to_string_lossy().into_owned());
     if path.exists() && let Ok(version) = ours.version() {
         diagnostics::note_ytdlp_version(version);
+        update_in_background(path);
         return Ok(ours);
     }
 
@@ -191,6 +195,51 @@ pub fn locate() -> Result<YouTube> {
     })?;
     diagnostics::note_ytdlp_version(version);
     Ok(ours)
+}
+
+/// Keeps our private copy current, at most once a day.
+///
+/// YouTube changes often enough that an old yt-dlp starts being refused. Only
+/// our copy is touched; one the user installed is theirs to update. It runs on
+/// its own thread so a slow or absent network never delays startup.
+fn update_in_background(path: PathBuf) {
+    let marker = path.with_file_name(UPDATE_MARKER);
+    if !update_due(&marker) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let result = command(&path)
+            .args(["--ignore-config", "--socket-timeout", "15", "-U"])
+            .stdin(Stdio::null())
+            .output();
+        match result {
+            // Marked only on success, so an offline launch tries again.
+            Ok(output) if output.status.success() => {
+                if let Err(error) = fs::write(&marker, "") {
+                    diagnostics::warn("source", &format!("Could not record update check: {error}"));
+                }
+            }
+            Ok(output) => diagnostics::warn(
+                "source",
+                &format!(
+                    "Could not update yt-dlp: {}",
+                    diagnostics::safe_message(String::from_utf8_lossy(&output.stderr).trim())
+                ),
+            ),
+            Err(error) => {
+                diagnostics::warn("source", &format!("Could not update yt-dlp: {error}"));
+            }
+        }
+    });
+}
+
+/// A missing, unreadable or future-dated marker all mean "check again".
+fn update_due(marker: &Path) -> bool {
+    fs::metadata(marker)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|checked| checked.elapsed().ok())
+        .is_none_or(|age| age >= UPDATE_INTERVAL)
 }
 
 /// Reuses a supported JavaScript runtime, or installs a private copy of Deno.
@@ -729,6 +778,15 @@ mod tests {
         // to avoid, so it is worth failing loudly if the two ever converge.
         let (bin, config) = (bin_dir().unwrap(), crate::runtime::config::dir().unwrap());
         assert_ne!(bin, config);
+    }
+
+    #[test]
+    fn an_update_check_is_due_only_without_a_fresh_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(UPDATE_MARKER);
+        assert!(update_due(&marker));
+        fs::write(&marker, "").unwrap();
+        assert!(!update_due(&marker));
     }
 
     #[test]

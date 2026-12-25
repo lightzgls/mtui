@@ -28,7 +28,7 @@ use crate::app::playback::now_playing::{
 };
 use crate::app::playback::mute_transition;
 
-pub(in crate::app) fn fixture() -> (App, TestDriver, Receiver<Request>) {
+pub(crate) fn fixture() -> (App, TestDriver, Receiver<Request>) {
     let (player, driver) = Player::for_test();
     let (source, requests) = SourceWorker::for_test();
     let mut app = App::with_services(
@@ -44,7 +44,7 @@ pub(in crate::app) fn fixture() -> (App, TestDriver, Receiver<Request>) {
 }
 
 // Run settings writes in a child so parallel tests keep their own environment.
-fn isolated_config(test: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn isolated_config(test: &str) -> Option<std::path::PathBuf> {
     const CHILD: &str = "MTUI_TEST_CONFIG_ROOT";
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().unwrap();
@@ -64,6 +64,61 @@ fn isolated_config(test: &str) -> Option<std::path::PathBuf> {
     let root = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
     assert_eq!(config::dir().unwrap(), root.join("mtui"));
     Some(root)
+}
+
+#[test]
+fn songs_at_once_is_chosen_in_the_downloads_panel_and_remembered() {
+    if isolated_config("songs_at_once_is_chosen_in_the_downloads_panel_and_remembered").is_none() { return; }
+    let (mut app, _driver, _requests) = fixture();
+    app.handle_mouse_action(MouseAction::OpenDownloads).unwrap();
+    for expected in [3, 1, 2, 3] {
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(config::Settings::load().parallel_downloads, expected);
+    }
+}
+
+#[test]
+fn layout_colors_and_offline_sorting_survive_a_restart() {
+    use crate::terminal::pointer::Pointer;
+    use crate::ui::{MouseMap, Split};
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    if isolated_config("layout_colors_and_offline_sorting_survive_a_restart").is_none() { return; }
+
+    let (mut app, _driver, _requests) = fixture();
+    app.remember_view = true;
+    app.now = Some(NowPlaying::new(&track(0)));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+    let mut mouse = MouseMap::default();
+    terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
+    let (x, y) = (0..36).find_map(|y| (0..120).find_map(|x| {
+        mouse.divider_at(x, y).is_some_and(|(split, _)| split == Split::SidebarWidth).then_some((x, y))
+    })).unwrap();
+    let mut pointer = Pointer::default();
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), x),
+        (MouseEventKind::Drag(MouseButton::Left), x - 8),
+        (MouseEventKind::Up(MouseButton::Left), x - 8),
+    ] {
+        pointer.handle(&mut app, &mouse, MouseEvent { kind, column, row: y, modifiers: KeyModifiers::NONE }).unwrap();
+    }
+    let layout = app.splits.layout;
+    assert!(layout.sidebar_width.is_some());
+    app.handle_preferences_intent(preferences::Intent::Apply(preferences::ChoiceValue::Theme(config::Theme::HighContrast)));
+    app.cycle_offline_sort();
+
+    let (player, _driver) = Player::for_test();
+    let (source, _requests) = SourceWorker::for_test();
+    let mut app = App::with_services(
+        player, source, Graphics::blocks(), config::Settings::load(), Vec::new(), Presence::for_test(),
+    );
+    assert_eq!(app.splits.layout, layout);
+    assert_eq!(app.theme, config::Theme::HighContrast);
+    app.open_music_list(true);
+    assert_eq!(app.listening_history.sort, config::OfflineSort::Artist);
+
+    app.remember_view = true;
+    app.handle_preferences_intent(preferences::Intent::Activate(preferences::Setting::Layout));
+    assert_eq!(config::Settings::load().layout, config::Layout::default());
 }
 
 #[test]

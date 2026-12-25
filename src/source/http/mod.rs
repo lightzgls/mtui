@@ -10,6 +10,8 @@ use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 use anyhow::{Context, Result};
 use futures_util::stream::{self, StreamExt};
 
+use crate::runtime::config::Cookies;
+
 #[derive(Clone)]
 pub struct Cancellation { generation: Arc<AtomicU64>, expected: u64 }
 impl Cancellation {
@@ -35,6 +37,7 @@ pub struct Http {
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
     cancel: Option<Cancellation>,
+    signed_out: bool,
 }
 
 impl Http {
@@ -49,7 +52,20 @@ impl Http {
             .pool_idle_timeout(Duration::from_secs(30))
             .build()
             .context("could not build the YouTube Music HTTP client")?;
-        Ok(Self { client, runtime, cancel: None })
+        Ok(Self { client, runtime, cancel: None, signed_out: false })
+    }
+
+    /// A client that never sends the user's account, whoever asks it to.
+    ///
+    /// Downloads use it: YouTube may suspend accounts over bulk downloading,
+    /// so nothing about a download may be traceable to one.
+    pub fn signed_out() -> Result<Self> {
+        Ok(Self { signed_out: true, ..Self::new()? })
+    }
+
+    /// The account a request may carry.
+    pub(super) fn account<'a>(&self, cookies: Option<&'a Cookies>) -> Option<&'a Cookies> {
+        cookies.filter(|_| !self.signed_out)
     }
 
     pub fn set_cancellation(&mut self, cancel: Option<Cancellation>) { self.cancel = cancel; }
@@ -96,6 +112,26 @@ impl Http {
 mod tests {
     use super::*;
     use crate::source::http::test_http::{serve, immediate};
+    #[test]
+    fn a_signed_out_client_never_sends_the_account() {
+        use crate::source::catalog::home::post_request_as;
+        use reqwest::header::{AUTHORIZATION, COOKIE};
+        let cookies = Cookies::from_header("SAPISID=secret; SID=secret").unwrap();
+        let headers = |http: &Http| {
+            post_request_as(http, "https://music.youtube.com/", Some(&cookies), "1", serde_json::json!({}))
+                .unwrap()
+                .build()
+                .unwrap()
+                .headers()
+                .clone()
+        };
+        let signed_in = headers(&Http::new().unwrap());
+        assert!(signed_in.contains_key(COOKIE) && signed_in.contains_key(AUTHORIZATION));
+        let signed_out = headers(&Http::signed_out().unwrap());
+        assert!(!signed_out.contains_key(COOKIE) && !signed_out.contains_key(AUTHORIZATION));
+        assert!(!format!("{signed_out:?}").contains("secret"));
+    }
+
     #[test]
     fn obsolete_reads_cancel_during_the_response_body() {
         let (url, server) = serve(vec![(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nx".to_vec(), Duration::from_secs(2))]);

@@ -157,6 +157,8 @@ impl App {
         if index == OFFLINE_TAB {
             if self.view == View::Library {
                 self.open_music_list(true);
+            } else if self.offline_tab() {
+                self.listening_history.close_album();
             }
             return;
         }

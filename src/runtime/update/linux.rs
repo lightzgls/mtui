@@ -157,10 +157,24 @@ fn finish_update(directory: &Path, manifest: &Path) -> Result<()> {
             check_runtime(&directory.join(binary))?;
         }
         install_pair(directory, &package.executable, || {
+            if !package.restart {
+                return Ok(());
+            }
             Err(Command::new(&package.executable).arg(CLEANUP).arg(directory).exec())
                 .context("could not restart MTUI")
         })
     })();
+    if !package.restart {
+        // MTUI was closed, so there is nothing to return to but the shell.
+        return match attempt {
+            Ok(()) => clean_up(directory, &package.executable),
+            Err(error) => {
+                crate::runtime::diagnostics::init();
+                crate::runtime::diagnostics::error("update", &format!("could not install the update: {error:#}"));
+                Ok(())
+            }
+        };
+    }
     attempt.or_else(|error| {
         eprintln!("{error:#}");
         Err(Command::new(&package.executable).exec()).context("could not restart the restored version")
@@ -170,13 +184,16 @@ fn finish_update(directory: &Path, manifest: &Path) -> Result<()> {
 pub(super) fn cleanup_completed() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(CLEANUP)) { return Ok(()); }
     let directory = std::env::args_os().nth(2).map(PathBuf::from).context("missing cleanup directory")?;
-    let executable = std::env::current_exe()?;
+    clean_up(&directory, &std::env::current_exe()?)
+}
+
+fn clean_up(directory: &Path, executable: &Path) -> Result<()> {
     ensure!(directory.is_absolute() && directory.parent() == executable.parent()
         && directory.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with(".mtui-update-")), "invalid cleanup directory");
     let raw = fs::read(directory.join(MANIFEST))?;
     ensure!(raw.len() <= 16 * 1024, "invalid cleanup manifest size");
     let package: Package = serde_json::from_slice(&raw)?;
-    ensure!(package.executable == executable && package.kind == Kind::Linux, "invalid cleanup target");
+    ensure!(package.executable == *executable && package.kind == Kind::Linux, "invalid cleanup target");
     let updates = crate::runtime::config::dir()?.join("updates");
     if package.payload.parent().and_then(Path::parent) == Some(updates.as_path()) {
         let _ = fs::remove_file(&package.payload);
@@ -297,7 +314,7 @@ mod tests {
         let payload = root.join("MTUI-0.12.0-linux-x64.tar.gz");
         fs::write(&payload, [0x1f, 0x8b, 1, 2]).unwrap();
         let package = Package { executable: root.join("mtui"), payload: payload.clone(),
-            digest: format!("sha256:{:x}", Sha256::digest([0x1f, 0x8b, 1, 2])), size: 4, kind: Kind::Linux, parent: 0 };
+            digest: format!("sha256:{:x}", Sha256::digest([0x1f, 0x8b, 1, 2])), size: 4, kind: Kind::Linux, parent: 0, restart: true };
         verify(&package).unwrap();
         fs::write(payload, [0x1f, 0x8b, 9, 9]).unwrap();
         assert!(verify(&package).is_err());
@@ -331,7 +348,7 @@ mod tests {
             ("MTUI-0.12.0-linux-x64/mtui-sign-in", tar::EntryType::Regular, &bytes)]);
         let package = Package { executable: root.join("mtui"), payload: payload.clone(),
             digest: format!("sha256:{:x}", Sha256::digest(fs::read(&payload).unwrap())),
-            size: fs::metadata(&payload).unwrap().len(), kind: Kind::Linux, parent: std::process::id() };
+            size: fs::metadata(&payload).unwrap().len(), kind: Kind::Linux, parent: std::process::id(), restart: true };
         stage_verified_archive(&package, &staging).unwrap();
         // Replacing the original pathname after staging cannot change the
         // binaries the helper installs or the archive it rechecks.

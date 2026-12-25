@@ -21,6 +21,8 @@ use super::text::{display_width, truncate};
 pub(super) const BACKGROUND: Color = Color::Rgb(12, 12, 12);
 pub(super) const SURFACE: Color = Color::Rgb(26, 26, 26);
 pub(super) const BUTTON_SURFACE: Color = Color::Rgb(44, 44, 44);
+/// Narrowest search field that still leaves room to type a query.
+const MIN_SEARCH_WIDTH: u16 = 20;
 
 pub(super) fn regions(area: Rect) -> [Rect; 3] {
     let [header, content, _, status] = Layout::vertical([
@@ -155,6 +157,7 @@ pub(super) struct Header<'a> {
     pub has_player: bool,
     pub accepts_input: bool,
     pub symbols: Symbols,
+    pub downloads: Option<crate::app::DownloadBadge>,
 }
 
 fn header_areas(area: Rect, show_keys: bool, has_player: bool) -> [Rect; 7] {
@@ -197,6 +200,22 @@ pub(super) fn render_header(
     mouse: &mut MouseMap,
 ) {
     let [brand, back, home, library, player, input, menu] = header_areas(area, mouse.show_key_hints(), header.has_player);
+    // Download progress takes the right end of the search field, and only when
+    // enough of the field is left to type in.
+    let (input, badge) = match header.downloads {
+        Some(info) if input.height > 0 => {
+            super::modals::downloads::badge_labels(info, header.symbols)
+                .into_iter()
+                .map(|label| (display_width(&label) as u16, label))
+                .find(|(width, _)| input.width >= width + 1 + MIN_SEARCH_WIDTH)
+                .map_or((input, None), |(width, label)| {
+                    let field = Rect { width: input.width - width - 1, ..input };
+                    let area = Rect::new(field.right() + 1, input.y, width, input.height);
+                    (field, Some((area, label, info.tone)))
+                })
+        }
+        _ => (input, None),
+    };
     let compact = inset(area).width < 86;
     let arrow = header.symbols.nerd_or(Icon::Back, "<");
     let back_label = if back.width >= 8 { format!("{arrow} Back") } else { arrow.into() };
@@ -312,6 +331,16 @@ pub(super) fn render_header(
             ));
         }
     }
+    if let Some((badge_area, label, tone)) = badge {
+        frame.render_widget(
+            Paragraph::new(label)
+                .style(super::modals::downloads::badge_style(tone, header.accent)),
+            badge_area,
+        );
+        mouse
+            .targets
+            .push(MouseTarget::Area(badge_area, MouseAction::OpenDownloads));
+    }
     if area.height > 1 {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -356,6 +385,60 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     #[test]
+    fn download_badge_opens_the_panel_and_yields_to_the_search_field() {
+        let badge = crate::app::DownloadBadge {
+            tone: crate::app::BadgeTone::Active,
+            position: 2,
+            total: 6,
+            fraction: Some(0.41),
+        };
+        for width in [40u16, 60, 80, 120, 200] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 2)).unwrap();
+            let mut mouse = MouseMap::default();
+            terminal
+                .draw(|frame| {
+                    render_header(
+                        frame,
+                        frame.area(),
+                        Header {
+                            mode: Mode::Browse,
+                            view: View::Home,
+                            query: "",
+                            query_cursor: 0,
+                            can_go_back: true,
+                            accent: Color::Magenta,
+                            has_player: true,
+                            accepts_input: true,
+                            symbols: Symbols::NONE,
+                            downloads: Some(badge),
+                        },
+                        &mut mouse,
+                    );
+                })
+                .unwrap();
+            let target = mouse.targets.iter().find_map(|t| match t {
+                MouseTarget::Area(rect, MouseAction::OpenDownloads) => Some(*rect),
+                _ => None,
+            });
+            let [_, _, _, _, _, input, menu] = header_areas(Rect::new(0, 0, width, 2), true, true);
+            let Some(rect) = target else {
+                assert!(input.width < 20 + 1 + 8, "badge missing at {width} columns");
+                continue;
+            };
+            assert!(rect.right() <= menu.x, "badge overlaps Menu at {width} columns");
+            assert!(rect.x > input.x + 20, "search field kept less than 20 columns at {width}");
+            let text: String = (rect.x..rect.right())
+                .map(|x| terminal.backend().buffer()[(x, rect.y)].symbol().to_string())
+                .collect();
+            assert!(text.contains("2/6"), "{text:?}");
+            assert_eq!(mouse.action_at(rect.x, rect.y), Some(MouseAction::OpenDownloads));
+            if width >= 200 {
+                assert!(text.contains("41%") && text.contains('█'), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
     fn header_buttons_and_search_keep_distinct_hit_regions_at_every_width() {
         for (width, symbols) in [1, 19, 30, 50, 72, 100, 160].into_iter().flat_map(|width| {
             [Symbols::NONE, Symbols::from_mask(0x15), Symbols::ALL, Symbols::NERD].map(|symbols| (width, symbols))
@@ -377,6 +460,7 @@ mod tests {
                             has_player: true,
                             accepts_input: true,
                             symbols,
+                            downloads: None,
                         },
                         &mut mouse,
                     );
@@ -466,6 +550,7 @@ mod tests {
                             has_player: true,
                             accepts_input: true,
                             symbols,
+                            downloads: None,
                         },
                         &mut mouse,
                     )

@@ -1,4 +1,8 @@
-//! Explicit, asynchronous updates from the project's stable GitHub releases.
+//! Asynchronous updates from the project's stable GitHub releases.
+//!
+//! Chosen in Settings, an update restarts MTUI at once. Found automatically, it
+//! downloads in the background and waits for MTUI to close, so it never
+//! interrupts a song.
 use std::fs::{self, OpenOptions};
 #[cfg(any(windows, target_os = "linux", test))]
 use std::fs::File;
@@ -7,7 +11,7 @@ use std::io::Write;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(not(any(windows, target_os = "linux")))]
 use anyhow::bail;
@@ -20,6 +24,12 @@ const DOWNLOADS: &str = "https://github.com/lightzgls/mtui/releases/download/";
 const MAX_PACKAGE: u64 = 64 * 1024 * 1024;
 const MAX_METADATA: usize = 1024 * 1024;
 const HELPER: &str = "--mtui-update-helper";
+const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// After a failure, usually no network.
+const RETRY_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Its age is the last automatic check; its text, the version last handed to
+/// the installer.
+const MARKER: &str = "update-check";
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -65,6 +75,11 @@ enum Status {
         version: String,
         percent: u8,
     },
+    /// Downloaded automatically; installed when MTUI closes.
+    Ready {
+        version: String,
+        package: Package,
+    },
     Installing,
     Failed(String),
 }
@@ -79,6 +94,14 @@ enum Event {
 pub struct State {
     status: Status,
     receiver: Option<Receiver<Event>>,
+    /// When to look for a new version next, or `None` with automatic updates
+    /// off.
+    due: Option<Instant>,
+    /// The running job was started automatically, so it reports no errors and
+    /// does not restart MTUI.
+    automatic: bool,
+    /// A ready update the user chose to install now.
+    chosen: Option<Package>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -89,9 +112,56 @@ pub struct Package {
     size: u64,
     kind: Kind,
     parent: u32,
+    /// Open MTUI again after installing. Older versions always did.
+    #[serde(default = "restarts")]
+    restart: bool,
+}
+
+fn restarts() -> bool {
+    true
 }
 
 impl State {
+    pub fn set_automatic(&mut self, enabled: bool) {
+        self.due = enabled.then(Instant::now);
+    }
+
+    /// Starts whatever automatic step is due.
+    pub fn tick(&mut self, now: Instant) {
+        let Some(due) = self.due else { return };
+        if self.automatic && matches!(self.status, Status::Available(_)) {
+            self.start();
+            return;
+        }
+        if now < due || self.receiver.is_some()
+            || matches!(self.status, Status::Ready { .. } | Status::Installing)
+        {
+            return;
+        }
+        self.due = Some(now + CHECK_INTERVAL);
+        let recent = marker().is_ok_and(|marker| checked_recently(&marker));
+        if recent || std::env::current_exe().is_ok_and(|executable| is_build_output(&executable)) {
+            return;
+        }
+        self.automatic = true;
+        self.status = Status::Idle;
+        self.start();
+    }
+
+    /// The update to install now that MTUI is closing.
+    pub fn take_ready(&mut self) -> Option<Package> {
+        self.due?;
+        if !matches!(self.status, Status::Ready { .. }) {
+            return None;
+        }
+        let Status::Ready { version, mut package } = std::mem::take(&mut self.status) else { return None };
+        // Recorded first: an installer that keeps failing is tried once a day,
+        // not at every start.
+        record(&version);
+        package.restart = false;
+        Some(package)
+    }
+
     pub fn label(&self) -> String {
         match &self.status {
             Status::Idle => format!("v{} · Check", env!("CARGO_PKG_VERSION")),
@@ -99,6 +169,7 @@ impl State {
             Status::Current => "Up to date · Check again".into(),
             Status::Available(release) => format!("Update to v{}", release.version),
             Status::Downloading { percent, .. } => format!("Downloading {percent}%"),
+            Status::Ready { version, .. } => format!("v{version} ready · Restart"),
             Status::Installing => "Restarting...".into(),
             Status::Failed(_) => "Try again".into(),
         }
@@ -113,12 +184,22 @@ impl State {
                 "Install v{} and restart MTUI. Playback will stop when the download finishes.",
                 release.version
             ),
+            Status::Ready { version, .. } => {
+                format!("v{version} installs when you close MTUI. Press Enter to restart and install it now.")
+            }
+            Status::Downloading { version, percent } if self.automatic => {
+                format!("Downloading v{version}: {percent}%. It installs when you close MTUI.")
+            }
             Status::Downloading { version, percent } => {
                 format!("Downloading v{version}: {percent}%. MTUI will restart when it is ready.")
             }
             Status::Installing => "Installing the update and restarting MTUI...".into(),
             Status::Failed(reason) => reason.clone(),
         }
+    }
+
+    pub fn ready(&self) -> bool {
+        matches!(self.status, Status::Ready { .. })
     }
 
     pub fn failed(&self) -> bool {
@@ -137,6 +218,18 @@ impl State {
         ) {
             return;
         }
+        self.automatic = false;
+        if matches!(self.status, Status::Ready { .. }) {
+            if let Status::Ready { package, .. } = std::mem::replace(&mut self.status, Status::Installing) {
+                self.chosen = Some(package);
+            }
+            return;
+        }
+        self.start();
+    }
+
+    /// Downloads the release that was found, or looks for one.
+    fn start(&mut self) {
         let release = match &self.status {
             Status::Available(release) => Some(release.clone()),
             _ => None,
@@ -159,6 +252,9 @@ impl State {
                         .enable_all()
                         .build()?;
                     let http = client()?;
+                    if release.is_none() {
+                        remove_leftovers();
+                    }
                     if let Some(release) = release {
                         #[cfg(target_os = "linux")]
                         linux::check_install_directory(&executable)?;
@@ -181,19 +277,34 @@ impl State {
                 }
             })
         {
-            self.fail(format!("Could not start the updater: {error}"));
+            self.job_failed(format!("Could not start the updater: {error}"));
         }
+    }
+
+    fn job_failed(&mut self, reason: String) {
+        if !std::mem::take(&mut self.automatic) {
+            self.fail(reason);
+            return;
+        }
+        // Nobody asked, so nobody is told. The next attempt is soon enough.
+        crate::runtime::diagnostics::warn("update", &reason);
+        self.status = Status::Idle;
+        self.receiver = None;
+        self.due = self.due.map(|_| Instant::now() + RETRY_INTERVAL);
     }
 
     /// Downloads finish independently of whether Settings remains open.
     pub fn poll(&mut self) -> Option<Package> {
+        if let Some(package) = self.chosen.take() {
+            return Some(package);
+        }
         loop {
             let event = match self.receiver.as_ref()?.try_recv() {
                 Ok(event) => event,
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     if matches!(self.status, Status::Checking | Status::Downloading { .. }) {
-                        self.fail("The update worker stopped. Please try again.".into());
+                        self.job_failed("The update worker stopped. Please try again.".into());
                     }
                     self.receiver = None;
                     return None;
@@ -201,12 +312,25 @@ impl State {
             };
             match event {
                 Event::Checked(Ok(Some(release))) => self.status = Status::Available(release),
-                Event::Checked(Ok(None)) => self.status = Status::Current,
-                Event::Checked(Err(reason)) | Event::Downloaded(Err(reason)) => self.fail(reason),
+                Event::Checked(Ok(None)) => {
+                    self.status = Status::Current;
+                    if std::mem::take(&mut self.automatic) {
+                        record("");
+                    }
+                }
+                Event::Checked(Err(reason)) | Event::Downloaded(Err(reason)) => self.job_failed(reason),
                 Event::Progress(value) => {
                     if let Status::Downloading { percent, .. } = &mut self.status {
                         *percent = value;
                     }
+                }
+                Event::Downloaded(Ok(package)) if self.automatic => {
+                    self.automatic = false;
+                    self.receiver = None;
+                    if let Status::Downloading { version, .. } = &self.status {
+                        self.status = Status::Ready { version: version.clone(), package };
+                    }
+                    return None;
                 }
                 Event::Downloaded(Ok(package)) => {
                     self.status = Status::Installing;
@@ -214,6 +338,83 @@ impl State {
                     return Some(package);
                 }
             }
+        }
+    }
+}
+
+fn marker() -> Result<PathBuf> {
+    Ok(crate::runtime::config::dir()?.join(MARKER))
+}
+
+fn record(version: &str) {
+    let saved = marker().and_then(|path| {
+        if let Some(directory) = path.parent() {
+            fs::create_dir_all(directory)?;
+        }
+        Ok(fs::write(path, version)?)
+    });
+    if let Err(error) = saved {
+        crate::runtime::diagnostics::warn("update", &format!("could not record the update check: {error:#}"));
+    }
+}
+
+/// A missing, unreadable or future-dated marker all mean "check again".
+fn checked_recently(marker: &Path) -> bool {
+    fs::metadata(marker)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|checked| checked.elapsed().ok())
+        .is_some_and(|age| age < CHECK_INTERVAL)
+}
+
+/// Whether this start is the first one after an automatic update.
+pub fn just_updated() -> bool {
+    let Ok(marker) = marker() else { return false };
+    let Ok(version) = fs::read_to_string(&marker) else { return false };
+    if version.is_empty() {
+        return false;
+    }
+    let updated = version == env!("CARGO_PKG_VERSION");
+    if !updated {
+        crate::runtime::diagnostics::warn("update", "the last automatic update was not installed");
+    }
+    // Emptied, not removed: it still says when the last check was.
+    let checked = fs::metadata(&marker).and_then(|metadata| metadata.modified());
+    record("");
+    if let (Ok(checked), Ok(file)) = (checked, OpenOptions::new().write(true).open(&marker)) {
+        let _ = file.set_modified(checked);
+    }
+    updated
+}
+
+/// A copy built from source must not be replaced by a release, which may lack
+/// what was just built. Cargo tags the folder it builds into.
+fn is_build_output(executable: &Path) -> bool {
+    executable.ancestors().skip(2).take(2).any(|folder| folder.join("CACHEDIR.TAG").is_file())
+}
+
+/// Removes downloads and helpers that earlier updates left behind.
+fn remove_leftovers() {
+    let Ok(updates) = crate::runtime::config::dir().map(|dir| dir.join("updates")) else { return };
+    remove_old_folders(&updates, CHECK_INTERVAL);
+}
+
+fn remove_old_folders(updates: &Path, age: Duration) {
+    let Ok(folders) = fs::read_dir(updates) else { return };
+    for folder in folders.flatten() {
+        // Ours are named version-process-time. Leave anything else alone.
+        let ours = folder.file_name().to_str().is_some_and(|name| {
+            let mut parts = name.split('-');
+            parts.next().and_then(version).is_some()
+                && parts.clone().count() == 2
+                && parts.all(|part| part.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+        let old = folder.metadata().and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|elapsed| elapsed >= age);
+        if ours && old && folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = fs::remove_dir_all(folder.path());
         }
     }
 }
@@ -410,6 +611,7 @@ async fn download(
             size: written,
             kind,
             parent: std::process::id(),
+            restart: true,
         })
     }
     .await;
@@ -505,15 +707,21 @@ pub fn helper_requested() -> bool {
 
 #[cfg(windows)]
 pub fn run_helper() -> Result<()> {
-    use std::ffi::c_void;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::os::windows::process::CommandExt;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
-        fn WaitForSingleObject(handle: isize, timeout: u32) -> u32;
-        fn GetLastError() -> u32;
+    let package = read_manifest()?;
+    if package.restart {
+        return install(&package);
     }
+    // MTUI is closed and nobody is waiting, so a failure belongs in the log.
+    // The previous version is still in place and tries again tomorrow.
+    if let Err(error) = install(&package) {
+        crate::runtime::diagnostics::init();
+        crate::runtime::diagnostics::error("update", &format!("could not install the update: {error:#}"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_manifest() -> Result<Package> {
     let manifest = std::env::args_os()
         .nth(2)
         .map(PathBuf::from)
@@ -535,7 +743,21 @@ pub fn run_helper() -> Result<()> {
             && package_kind(&package.executable) == package.kind,
         "invalid update paths"
     );
-    verify(&package)?;
+    Ok(package)
+}
+
+#[cfg(windows)]
+fn install(package: &Package) -> Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn WaitForSingleObject(handle: isize, timeout: u32) -> u32;
+        fn GetLastError() -> u32;
+    }
+    verify(package)?;
     let process = unsafe {
         OpenProcess(0x0010_0000 /* SYNCHRONIZE */, 0, package.parent)
     };
@@ -575,11 +797,13 @@ pub fn run_helper() -> Result<()> {
         Kind::Portable => replace_portable(&package.payload, &package.executable)?,
         Kind::Linux => anyhow::bail!("a Linux update cannot be installed on Windows"),
     }
-    std::process::Command::new(&package.executable)
-        .creation_flags(0x0800_0000)
-        .spawn()
-        .context("the update installed, but MTUI could not restart")?;
-    let _ = fs::remove_file(&manifest);
+    if package.restart {
+        std::process::Command::new(&package.executable)
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .context("the update installed, but MTUI could not restart")?;
+    }
+    let _ = fs::remove_file(package.payload.with_file_name("pending-update.json"));
     let _ = fs::remove_file(&package.payload);
     Ok(())
 }
@@ -745,6 +969,7 @@ mod tests {
             size: 9,
             kind: Kind::Portable,
             parent: 0,
+            restart: true,
         };
         verify(&package).unwrap();
         fs::write(&payload, b"MZchanged").unwrap();
@@ -806,12 +1031,116 @@ mod tests {
         }
     }
 
+    fn unused_package() -> Package {
+        Package {
+            executable: "unused.exe".into(),
+            payload: "unused-new.exe".into(),
+            digest: "unused".into(),
+            size: 0,
+            kind: Kind::Portable,
+            parent: 0,
+            restart: true,
+        }
+    }
+
+    /// An automatic update that has just finished downloading.
+    fn downloaded_automatically() -> State {
+        let (sender, receiver) = mpsc::channel();
+        let mut state = State {
+            status: Status::Downloading { version: "9.9.9".into(), percent: 100 },
+            receiver: Some(receiver),
+            due: Some(Instant::now() + CHECK_INTERVAL),
+            automatic: true,
+            chosen: None,
+        };
+        sender.send(Event::Downloaded(Ok(unused_package()))).unwrap();
+        assert!(state.poll().is_none(), "an automatic update must not restart MTUI");
+        assert!(state.ready());
+        state
+    }
+
+    #[test]
+    fn an_automatic_update_waits_for_mtui_to_close() {
+        if crate::app::testing::scenarios::isolated_config("an_automatic_update_waits_for_mtui_to_close").is_none() { return; }
+        let mut state = downloaded_automatically();
+        state.tick(Instant::now() + CHECK_INTERVAL * 2);
+        assert!(state.ready(), "a waiting update is not checked again");
+        let package = state.take_ready().unwrap();
+        assert!(!package.restart, "closing MTUI must not open it again");
+        assert!(state.take_ready().is_none());
+
+        // The next start knows it did not become 9.9.9, and waits a day to retry.
+        assert!(checked_recently(&marker().unwrap()));
+        assert!(!just_updated());
+        assert!(checked_recently(&marker().unwrap()));
+        record(env!("CARGO_PKG_VERSION"));
+        assert!(just_updated());
+        assert!(!just_updated(), "announced once");
+    }
+
+    #[test]
+    fn a_waiting_update_can_be_installed_now_or_turned_off() {
+        let mut state = downloaded_automatically();
+        state.activate();
+        assert!(state.poll().unwrap().restart);
+        assert!(state.take_ready().is_none());
+
+        let mut state = downloaded_automatically();
+        state.set_automatic(false);
+        assert!(state.take_ready().is_none());
+    }
+
+    #[test]
+    fn automatic_failures_stay_quiet_and_retry_later() {
+        for event in [Event::Checked(Err("offline".into())), Event::Downloaded(Err("offline".into()))] {
+            let (sender, receiver) = mpsc::channel();
+            let mut state = State {
+                status: Status::Checking,
+                receiver: Some(receiver),
+                due: Some(Instant::now()),
+                automatic: true,
+                chosen: None,
+            };
+            sender.send(event).unwrap();
+            assert!(state.poll().is_none());
+            assert!(!state.failed());
+            assert!(state.due.unwrap() > Instant::now() + CHECK_INTERVAL / 8);
+        }
+        let mut state = State::default();
+        state.tick(Instant::now());
+        assert!(matches!(state.status, Status::Idle), "off means no requests");
+    }
+
+    #[test]
+    fn copies_built_from_source_are_never_replaced_automatically() {
+        assert!(is_build_output(&std::env::current_exe().unwrap().parent().unwrap().with_file_name("mtui.exe")));
+        let root = tempfile::tempdir().unwrap();
+        assert!(!is_build_output(&root.path().join("MTUI").join("mtui.exe")));
+    }
+
+    #[test]
+    fn only_old_update_folders_are_removed() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["0.12.0-10-20", "0.12.0-10", "notes", "backup-10-20"] {
+            fs::create_dir(root.path().join(name)).unwrap();
+            fs::write(root.path().join(name).join("file"), b"x").unwrap();
+        }
+        remove_old_folders(root.path(), CHECK_INTERVAL);
+        assert!(root.path().join("0.12.0-10-20").exists());
+        remove_old_folders(root.path(), Duration::ZERO);
+        let mut left: Vec<_> = fs::read_dir(root.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["0.12.0-10", "backup-10-20", "notes"]);
+    }
+
     #[test]
     fn updater_reports_progress_errors_and_completion_without_duplicate_workers() {
         let (sender, receiver) = mpsc::channel();
         let mut state = State {
             status: Status::Checking,
             receiver: Some(receiver),
+            ..State::default()
         };
         state.activate();
         sender.send(Event::Checked(Ok(None))).unwrap();
@@ -838,14 +1167,7 @@ mod tests {
             percent: 100,
         };
         sender
-            .send(Event::Downloaded(Ok(Package {
-                executable: "unused.exe".into(),
-                payload: "unused-new.exe".into(),
-                digest: "unused".into(),
-                size: 0,
-                kind: Kind::Portable,
-                parent: 0,
-            })))
+            .send(Event::Downloaded(Ok(unused_package())))
             .unwrap();
         assert!(state.poll().is_some());
         assert!(matches!(state.status, Status::Installing));

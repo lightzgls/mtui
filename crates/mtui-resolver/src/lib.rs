@@ -6,9 +6,6 @@
 //! probed near its end before it can be cached or returned.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -77,8 +74,7 @@ impl<'a> ResolveRequest<'a> {
 ///
 /// Deliberately has no `Debug` implementation: both fields are account
 /// credentials and must never appear in diagnostics. The session stays in
-/// memory; yt-dlp fallbacks remain anonymous rather than receiving secrets in
-/// process arguments or environment variables.
+/// memory, and yt-dlp fallbacks never receive it in any form.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlaybackSession {
     cookie_header: String,
@@ -225,7 +221,7 @@ pub struct Resolver {
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
     cache: UrlCache,
-    preferred_audio: Option<(ResolveSource, bool)>,
+    preferred_audio: Option<ResolveSource>,
     session: Option<PlaybackSession>,
     pot_plugin_dir: Option<String>,
     pot_server_home: Option<String>,
@@ -391,11 +387,13 @@ impl Resolver {
         let mut progressive_fallback = None;
         // Prefer verified audio-only results. Preserve the Music budget
         // and never promote a muxed or token-provider fallback.
+        //
+        // None of them gets the signed-in session. YouTube may ban accounts for
+        // use with yt-dlp, and an unplayable song costs less than an account.
         let mut attempts = Vec::new();
         // Some tracks have complete AAC without a JS runtime. Try this
         // small process first, retaining the normal cascade on any failure.
         attempts.push((
-            None,
             "https://www.youtube.com/watch?v=",
             AUDIO_FORMAT,
             &["--no-js-runtimes"] as &[&str],
@@ -403,7 +401,6 @@ impl Resolver {
             false,
         ));
         attempts.push((
-            None,
             "https://www.youtube.com/watch?v=",
             AUDIO_FORMAT,
             EMBEDDED_CLIENT_FLAGS,
@@ -412,18 +409,7 @@ impl Resolver {
         ));
         // Give standard audio-only extraction a turn before spending the
         // budget on proof-of-origin work or a lower-quality muxed fallback.
-        if let Some(session) = self.session.as_ref() {
-            attempts.push((
-                Some(session),
-                "https://www.youtube.com/watch?v=",
-                AUDIO_FORMAT,
-                &[] as &[&str],
-                ResolveSource::YtDlp,
-                false,
-            ));
-        }
         attempts.push((
-            None,
             "https://www.youtube.com/watch?v=",
             AUDIO_FORMAT,
             &[] as &[&str],
@@ -432,7 +418,6 @@ impl Resolver {
         ));
         if self.pot_plugin_dir.is_some() && self.pot_server_home.is_some() {
             attempts.push((
-                None,
                 "https://www.youtube.com/watch?v=",
                 AUDIO_FORMAT,
                 MWEB_CLIENT_FLAGS,
@@ -440,27 +425,16 @@ impl Resolver {
                 true,
             ));
         }
-        if let Some(session) = self.session.as_ref() {
-            attempts.push((
-                Some(session),
-                "https://music.youtube.com/watch?v=",
-                MUSIC_FORMAT,
-                MUSIC_CLIENT_FLAGS,
-                ResolveSource::YtDlpMusic,
-                false,
-            ));
-        }
         attempts.push((
-            None,
             "https://music.youtube.com/watch?v=",
             MUSIC_FORMAT,
             MUSIC_CLIENT_FLAGS,
             ResolveSource::YtDlpMusic,
             false,
         ));
-        let preferred = self.preferred_audio.unwrap_or((ResolveSource::YtDlpNoJs, false));
-        if let Some(i) = attempts.iter().position(|(session, _, format, _, source, _)|
-            *format == AUDIO_FORMAT && (*source, session.is_some()) == preferred)
+        let preferred = self.preferred_audio.unwrap_or(ResolveSource::YtDlpNoJs);
+        if let Some(i) = attempts.iter().position(|(_, format, _, source, _)|
+            *format == AUDIO_FORMAT && *source == preferred)
         {
             attempts[..=i].rotate_right(1);
         }
@@ -468,7 +442,7 @@ impl Resolver {
         let mut attempts = std::collections::VecDeque::from(attempts);
         let mut retried_light = false;
         while let Some(attempt) = attempts.pop_front() {
-            let (session, watch_url, format, flags, source, uses_pot) = attempt;
+            let (watch_url, format, flags, source, uses_pot) = attempt;
             if cancelled() { return Err(ResolveError::from_message("superseded")); }
             let remaining = FALLBACK_BUDGET.saturating_sub(fallback_started.elapsed());
             if remaining.is_zero() {
@@ -500,7 +474,6 @@ impl Resolver {
                         )
                     }),
                 ),
-                session,
                 video_id,
                 watch_url,
                 format,
@@ -532,7 +505,7 @@ impl Resolver {
                         progressive_fallback.get_or_insert(stream);
                     } else {
                         if format == AUDIO_FORMAT && !uses_pot {
-                            self.preferred_audio = Some((source, session.is_some()));
+                            self.preferred_audio = Some(source);
                         }
                         return Ok(stream);
                     }
@@ -769,9 +742,9 @@ fn pick_audio(formats: &[Format]) -> Option<(&str, u32)> {
 
 type Helper<'a> = (&'a str, Option<&'a str>, Duration, &'a dyn Fn() -> bool, Option<(&'a str, &'a str)>);
 
+/// Takes no session on purpose: yt-dlp must never act for an account.
 fn resolve_yt_dlp_as(
     tool: Helper<'_>,
-    session: Option<&PlaybackSession>,
     video_id: &str,
     watch_url: &str,
     format: &str,
@@ -779,7 +752,6 @@ fn resolve_yt_dlp_as(
     source: ResolveSource,
 ) -> Result<ResolvedStream> {
     let (bin, js_runtime, timeout, cancelled, pot_provider) = tool;
-    let cookie_jar = session.map(SessionJar::create).transpose()?;
     let mut command = command(bin);
     if let Some(runtime) = js_runtime.filter(|_| source != ResolveSource::YtDlpNoJs) {
         command.args(["--no-js-runtimes", "--js-runtimes", runtime]);
@@ -799,9 +771,6 @@ fn resolve_yt_dlp_as(
         .arg("--socket-timeout")
         .arg(SOCKET_TIMEOUT)
         .args(extra);
-    if let Some(jar) = &cookie_jar {
-        command.arg("--cookies").arg(&jar.path);
-    }
     let mut child = command
         .arg(format!("{watch_url}{video_id}"))
         .stdin(Stdio::null())
@@ -848,78 +817,6 @@ fn resolve_yt_dlp_as(
     }
     let itag = query_value(&url, "itag").and_then(|value| value.parse().ok());
     Ok(stream(url, itag, source))
-}
-
-/// A short-lived Netscape jar for yt-dlp. The value never enters arguments;
-/// only this random path does, and dropping the guard removes it on every exit.
-struct SessionJar {
-    path: PathBuf,
-}
-
-impl SessionJar {
-    fn create(session: &PlaybackSession) -> Result<Self> {
-        let mut jar = String::from("# Netscape HTTP Cookie File\n");
-        for pair in session.cookie_header.split(';') {
-            let Some((name, value)) = pair.trim().split_once('=') else {
-                continue;
-            };
-            if name.is_empty()
-                || name.contains(['\t', '\r', '\n'])
-                || value.contains(['\t', '\r', '\n'])
-            {
-                continue;
-            }
-            jar.push_str(&format!(
-                ".youtube.com\tTRUE\t/\tTRUE\t0\t{name}\t{value}\n"
-            ));
-        }
-
-        for attempt in 0..16u8 {
-            let nonce = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "mtui-playback-{}-{nonce}-{attempt}.txt",
-                std::process::id()
-            ));
-            match create_private(&path) {
-                Ok(mut file) => {
-                    file.write_all(jar.as_bytes())
-                        .context("could not write temporary playback cookies")?;
-                    return Ok(Self { path });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    return Err(error).context("could not create temporary playback cookies");
-                }
-            }
-        }
-        bail!("could not allocate temporary playback cookies")
-    }
-}
-
-impl Drop for SessionJar {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-#[cfg(unix)]
-fn create_private(path: &std::path::Path) -> std::io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn create_private(path: &std::path::Path) -> std::io::Result<fs::File> {
-    // The per-user temp directory carries the user's Windows ACL. `create_new`
-    // also prevents a pre-existing path from redirecting the credential write.
-    OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 fn stream(url: String, itag: Option<u32>, source: ResolveSource) -> ResolvedStream {
@@ -1192,7 +1089,7 @@ mod tests {
             .cache
             .insert("track".into(), candidate("anonymous"));
 
-        resolver.preferred_audio = Some((ResolveSource::YtDlp, false));
+        resolver.preferred_audio = Some(ResolveSource::YtDlp);
         resolver.set_session(Some(PlaybackSession::new("SAPISID=x", "x")));
         assert!(resolver.preferred_audio.is_none());
         assert!(resolver.cache.get("track").is_none());
@@ -1200,26 +1097,13 @@ mod tests {
         resolver
             .cache
             .insert("track".into(), candidate("signed-in"));
-        resolver.preferred_audio = Some((ResolveSource::YtDlp, false));
+        resolver.preferred_audio = Some(ResolveSource::YtDlp);
         resolver.set_session(Some(PlaybackSession::new("SAPISID=x", "x")));
-        assert_eq!(resolver.preferred_audio, Some((ResolveSource::YtDlp, false)));
+        assert_eq!(resolver.preferred_audio, Some(ResolveSource::YtDlp));
         assert!(
             resolver.cache.get("track").is_some(),
             "unchanged session cleared the cache"
         );
-    }
-
-    #[test]
-    fn temporary_cookie_jars_are_scoped_and_removed() {
-        let path = {
-            let session = PlaybackSession::new("SAPISID=secret; PREF=value", "secret");
-            let jar = SessionJar::create(&session).expect("jar should be created");
-            let body = fs::read_to_string(&jar.path).expect("jar should be readable");
-            assert!(body.contains(".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tsecret"));
-            assert!(body.contains(".youtube.com\tTRUE\t/\tTRUE\t0\tPREF\tvalue"));
-            jar.path.clone()
-        };
-        assert!(!path.exists(), "temporary cookie jar survived its guard");
     }
 
     #[test]
@@ -1340,7 +1224,6 @@ mod tests {
         let resolver = Resolver::new(&bin).expect("resolver should build");
         let stream = resolve_yt_dlp_as(
             (&bin, None, POT_ATTEMPT_TIMEOUT, &|| false, Some((&plugin, &server))),
-            None,
             &id,
             "https://www.youtube.com/watch?v=",
             AUDIO_FORMAT,

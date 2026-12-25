@@ -30,6 +30,7 @@ mod account;
 mod artwork;
 pub(crate) mod browse;
 mod downloads;
+pub(crate) use downloads::{BadgeTone, DownloadBadge, DownloadState};
 
 pub(crate) fn start_local() -> bool {
     std::env::args_os().nth(1).is_some_and(|arg| arg == "--local")
@@ -67,6 +68,8 @@ pub enum Overlay {
     },
     /// Small persisted preferences changed without leaving the current page.
     Settings,
+    /// Live progress of the download queue.
+    Downloads,
     Share { url: String, notice: Option<String> },
     SavePlaylist(Box<actions::PlaylistPicker>),
     EditPlaylist(Box<controls::playlist::Editor>),
@@ -133,6 +136,12 @@ pub struct App {
     /// How much of the window the cover gets.
     pub cover_size: CoverSize,
     pub(crate) splits: crate::ui::Splits,
+    pub(crate) theme: config::Theme,
+    pub(crate) offline_sort: config::OfflineSort,
+    /// Write panel sizes and sorting to the settings. Off in tests, which
+    /// must not touch the real ones.
+    remember_view: bool,
+    pub(crate) auto_update: bool,
     /// Visual language used for the current song's large cover.
     pub cover_style: CoverStyle,
     /// User-selected terminal bitmap backend.
@@ -249,7 +258,10 @@ pub struct App {
 }
 
 impl Drop for App {
-    fn drop(&mut self) { self.flush_volume(); }
+    fn drop(&mut self) {
+        self.flush_volume();
+        self.end_download_for_exit();
+    }
 }
 
 impl App {
@@ -278,6 +290,13 @@ impl App {
             app.start_home();
         }
         if !app.scanning_music() { app.scan_music(); }
+        app.remember_view = true;
+        app.watch_download_space();
+        app.restore_saved_downloads();
+        app.updater.set_automatic(app.auto_update && cfg!(any(windows, target_os = "linux")));
+        if crate::runtime::update::just_updated() && app.status.is_empty() {
+            app.status = concat!("MTUI was updated to v", env!("CARGO_PKG_VERSION")).into();
+        }
         app
     }
 
@@ -311,7 +330,7 @@ impl App {
             selected: 0,
             offset: 0,
             status: String::new(),
-            downloads: Default::default(),
+            downloads: downloads::Downloads::new(settings.parallel_downloads),
             should_quit: false,
             updater: crate::runtime::update::State::default(),
             wants_background: false,
@@ -324,7 +343,11 @@ impl App {
             cover_id: None,
             graphics,
             cover_size: CoverSize::default(),
-            splits: crate::ui::Splits::default(),
+            splits: crate::ui::Splits { layout: settings.layout },
+            theme: settings.theme,
+            offline_sort: settings.offline_sort,
+            remember_view: false,
+            auto_update: settings.auto_update,
             cover_style: settings.cover_style,
             image_renderer: settings.image_renderer,
             terminal_host: settings.terminal_host,
@@ -399,4 +422,4 @@ impl App {
 }
 
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;

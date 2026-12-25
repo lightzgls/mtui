@@ -5,6 +5,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::app::App;
+use crate::runtime::config::Theme;
 use crate::source::cover::Cover;
 
 use super::shell;
@@ -18,20 +19,46 @@ fn tint(level: u8, accent: (u8, u8, u8)) -> Color {
     Color::Rgb(channel(accent.0), channel(accent.1), channel(accent.2))
 }
 
-#[cfg(windows)]
-pub(super) fn background(cover: Option<&Cover>) -> (u8, u8, u8) {
-    let Some(cover) = cover else {
-        return (26, 26, 26);
-    };
-    // Native pixels beyond the last full terminal cell extend the footer.
-    let Color::Rgb(r, g, b) = tint(22, cover.accent) else {
-        unreachable!()
-    };
-    (r, g, b)
+/// High contrast uses real black, so every bit of brightness is text.
+const HIGH_CONTRAST_SURFACE: Color = Color::Rgb(24, 24, 24);
+/// WCAG's minimum for ordinary text.
+const READABLE: f32 = 4.5;
+
+/// The accent of a theme that does not follow the cover.
+fn fixed_accent(theme: Theme) -> Option<(u8, u8, u8)> {
+    match theme {
+        Theme::Cover => None,
+        Theme::Mint => Some((110, 220, 180)),
+        Theme::Blue => Some((110, 170, 255)),
+        Theme::Amber => Some((245, 185, 90)),
+        Theme::Neutral => Some((205, 205, 205)),
+        Theme::HighContrast => Some((255, 221, 0)),
+    }
 }
 
-pub(super) fn apply(frame: &mut Frame, cover: Option<&Cover>, artwork: Option<Rect>) {
-    let Some(cover) = cover else {
+/// What colors the surfaces, or `None` to leave them as drawn.
+fn surface_tint(theme: Theme, cover: Option<&Cover>) -> Option<(u8, u8, u8)> {
+    match theme {
+        Theme::Cover => cover.map(|cover| cover.accent),
+        // A bright gray accent would wash the whole canvas out.
+        Theme::Neutral => Some((60, 60, 60)),
+        theme => fixed_accent(theme),
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn background(theme: Theme, cover: Option<&Cover>) -> (u8, u8, u8) {
+    // Native pixels beyond the last full terminal cell extend the footer.
+    let color = match surface_tint(theme, cover) {
+        _ if theme == Theme::HighContrast => HIGH_CONTRAST_SURFACE,
+        Some(accent) => tint(22, accent),
+        None => return (26, 26, 26),
+    };
+    rgb(color).unwrap_or((26, 26, 26))
+}
+
+pub(super) fn apply(frame: &mut Frame, theme: Theme, cover: Option<&Cover>, artwork: Option<Rect>) {
+    let Some(accent) = surface_tint(theme, cover) else {
         return;
     };
     let bounds = frame.area();
@@ -46,21 +73,79 @@ pub(super) fn apply(frame: &mut Frame, cover: Option<&Cover>, artwork: Option<Re
             {
                 continue;
             }
+            if theme == Theme::HighContrast {
+                (cell.fg, cell.bg) = high_contrast(cell.fg, cell.bg);
+                continue;
+            }
             cell.bg = match cell.bg {
-                Color::Reset | Color::Black => tint(10, cover.accent),
-                shell::BACKGROUND => tint(10, cover.accent),
-                shell::SURFACE => tint(22, cover.accent),
-                Color::Rgb(r, g, b) if r == g && g == b && r < 100 => tint(r, cover.accent),
+                Color::Reset | Color::Black => tint(10, accent),
+                shell::BACKGROUND => tint(10, accent),
+                shell::SURFACE => tint(22, accent),
+                Color::Rgb(r, g, b) if r == g && g == b && r < 100 => tint(r, accent),
                 other => other,
             };
             cell.fg = match cell.fg {
-                Color::DarkGray => tint(115, cover.accent),
-                Color::Gray => tint(175, cover.accent),
+                Color::DarkGray => tint(115, accent),
+                Color::Gray => tint(175, accent),
                 Color::White => Color::Rgb(245, 245, 245),
                 other => other,
             };
         }
     }
+}
+
+fn high_contrast(fg: Color, bg: Color) -> (Color, Color) {
+    let bg = match bg {
+        Color::Reset | Color::Black | shell::BACKGROUND => Color::Rgb(0, 0, 0),
+        shell::SURFACE => HIGH_CONTRAST_SURFACE,
+        other => other,
+    };
+    let fg = match fg {
+        // Still dimmer than the rest, so disabled controls stay apart.
+        Color::DarkGray => Color::Rgb(175, 175, 175),
+        Color::Gray => Color::Rgb(225, 225, 225),
+        Color::Reset | Color::White => Color::Rgb(255, 255, 255),
+        other => other,
+    };
+    // Cards and song numbers wear the color of their own cover, and those are
+    // not chosen against what is behind them.
+    let (Some(ink), Some(paper)) = (rgb(fg), rgb(bg)) else {
+        return (fg, bg);
+    };
+    if contrast(ink, paper) >= READABLE {
+        return (fg, bg);
+    }
+    let white = contrast((255, 255, 255), paper) >= contrast((0, 0, 0), paper);
+    (if white { Color::Rgb(255, 255, 255) } else { Color::Rgb(0, 0, 0) }, bg)
+}
+
+/// A color as numbers. The named ones are what terminals commonly show.
+fn rgb(color: Color) -> Option<(u8, u8, u8)> {
+    Some(match color {
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Black => (0, 0, 0),
+        Color::White => (255, 255, 255),
+        Color::Red => (205, 49, 49),
+        Color::Green => (13, 188, 121),
+        Color::Yellow => (229, 229, 16),
+        Color::Blue => (36, 114, 200),
+        Color::Magenta => (188, 63, 188),
+        Color::Cyan => (17, 168, 205),
+        _ => return None,
+    })
+}
+
+/// WCAG contrast ratio, from 1 to 21.
+fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+    let luminance = |(r, g, b): (u8, u8, u8)| {
+        let linear = |value: u8| {
+            let value = f32::from(value) / 255.0;
+            if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Luma below which a fill is too dark to write black on. Chosen against the
@@ -78,11 +163,12 @@ pub(super) const INK_FLIP: u32 = 140;
 /// where many colours at once is the point.
 ///
 /// Cyan before the first cover lands and whenever nothing is playing, which is
-/// exactly what the interface was before any of this.
+/// exactly what the interface was before any of this. A theme chosen in Settings
+/// replaces all of it with one fixed colour.
 pub(super) fn ambient(app: &App) -> Color {
-    app.cover.as_ref().map_or(Color::Cyan, |cover| {
-        Color::Rgb(cover.accent.0, cover.accent.1, cover.accent.2)
-    })
+    fixed_accent(app.theme)
+        .or_else(|| app.cover.as_ref().map(|cover| cover.accent))
+        .map_or(Color::Cyan, |(r, g, b)| Color::Rgb(r, g, b))
 }
 
 /// A row under the cursor, filled in the ambient colour.
@@ -113,6 +199,37 @@ pub(super) fn luma(r: u8, g: u8, b: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn high_contrast_keeps_every_text_color_readable() {
+        let surfaces = [Color::Reset, shell::BACKGROUND, shell::SURFACE, shell::BUTTON_SURFACE,
+            Color::Rgb(58, 58, 58), Color::Rgb(120, 60, 60), Color::Rgb(255, 221, 0), Color::Rgb(230, 230, 230)];
+        let inks = [Color::Reset, Color::DarkGray, Color::Gray, Color::White, Color::Black, Color::Red, Color::Blue,
+            Color::Cyan, Color::Rgb(70, 0, 0), Color::Rgb(200, 180, 40)];
+        for bg in surfaces {
+            for fg in inks {
+                let (ink, paper) = high_contrast(fg, bg);
+                let ratio = contrast(rgb(ink).unwrap(), rgb(paper).unwrap());
+                assert!(ratio >= READABLE, "{fg:?} on {bg:?} became {ink:?} on {paper:?}: {ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fixed_theme_ignores_the_cover() {
+        let paint = |theme, accent| {
+            let mut cover = Cover::solid(4, 4);
+            cover.accent = accent;
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(2, 1)).unwrap();
+            terminal.draw(|frame| apply(frame, theme, Some(&cover), None)).unwrap();
+            terminal.backend().buffer()[(0, 0)].bg
+        };
+        let (red, blue) = ((255, 0, 0), (0, 0, 255));
+        assert_ne!(paint(Theme::Cover, red), paint(Theme::Cover, blue));
+        for theme in Theme::ALL.into_iter().filter(|theme| *theme != Theme::Cover) {
+            assert_eq!(paint(theme, red), paint(theme, blue));
+        }
+    }
     #[test]
     fn saturated_covers_keep_the_canvas_dark_and_body_text_readable() {
         for accent in [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)] {

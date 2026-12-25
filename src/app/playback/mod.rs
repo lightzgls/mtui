@@ -70,7 +70,13 @@ pub(super) fn mute_transition(muted: bool, current: f32, remembered: f32) -> (f3
 
 pub(super) fn playback_failure_summary(why: &str) -> &'static str {
     let why = why.to_ascii_lowercase();
-    if ["sign in", "login", "cookie", "authentication", "http 401", "http 403"]
+    // yt-dlp words both of these as "Sign in to confirm ...". It never has the
+    // account, so signing in again would change nothing.
+    if why.contains("confirm your age") {
+        "this song is age-restricted and could not be played"
+    } else if why.contains("not a bot") {
+        "YouTube refused this song for now"
+    } else if ["sign in", "login", "cookie", "authentication", "http 401", "http 403"]
         .iter()
         .any(|needle| why.contains(needle))
     {

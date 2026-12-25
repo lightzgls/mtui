@@ -192,6 +192,10 @@ fn run(settings: config::Settings, mut tray: Option<Tray>, instance: &instance::
     // left to the metadata worker, which is not joined on the way out -- see
     // `App::flush_listening`.
     app.flush_listening();
+    // Not while Windows is ending every process: it could stop the installer halfway.
+    if !console::end_task_requested() {
+        app.install_ready_update();
+    }
     Ok(())
 }
 
@@ -262,7 +266,7 @@ fn run_foreground(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
             if refresh.due(snapshot, lyric, redraw, ui::animated(), Instant::now()) {
                 redraw = false;
                 #[cfg(windows)]
-                foreground.terminal.backend_mut().set_canvas_color(ui::canvas_color(app.cover.as_ref()))?;
+                foreground.terminal.backend_mut().set_canvas_color(ui::canvas_color(app.theme, app.cover.as_ref()))?;
                 foreground
                     .terminal
                     .draw(|frame| ui::render(frame, app, &mut mouse))

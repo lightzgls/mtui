@@ -282,6 +282,78 @@ pub enum CoverStyle {
     ColoredAscii,
 }
 
+/// Where the interface takes its colors from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    /// The cover of the current song.
+    #[default]
+    Cover,
+    Mint,
+    Blue,
+    Amber,
+    Neutral,
+    HighContrast,
+}
+
+impl Theme {
+    pub const ALL: [Self; 6] =
+        [Self::Cover, Self::Mint, Self::Blue, Self::Amber, Self::Neutral, Self::HighContrast];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cover => "From the cover",
+            Self::Mint => "Mint",
+            Self::Blue => "Blue",
+            Self::Amber => "Amber",
+            Self::Neutral => "Neutral",
+            Self::HighContrast => "High contrast",
+        }
+    }
+}
+
+/// Panel sizes the user dragged, in thousandths of the space they divide.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub sidebar_width: Option<u16>,
+    pub sidebar_artwork: Option<u16>,
+    pub player_width: Option<u16>,
+    pub player_details: Option<u16>,
+}
+
+/// Order of the Offline library.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OfflineSort {
+    #[default]
+    Title,
+    Artist,
+    /// One row per album.
+    Album,
+    Newest,
+}
+
+impl OfflineSort {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Title => Self::Artist,
+            Self::Artist => Self::Album,
+            Self::Album => Self::Newest,
+            Self::Newest => Self::Title,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Artist => "Artist",
+            Self::Album => "Album",
+            Self::Newest => "Newest",
+        }
+    }
+}
+
 /// How bitmap artwork is sent to the terminal.
 ///
 /// Automatic keeps the safe capability probe as the default. Kitty and Sixel
@@ -346,6 +418,9 @@ impl CoverStyle {
     }
 }
 
+/// Two is noticeably faster on a playlist without asking much more of YouTube.
+pub const DEFAULT_PARALLEL_DOWNLOADS: u8 = 2;
+
 /// Preferences changed from MTUI's Settings panel or the playback controls.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -366,6 +441,13 @@ pub struct Settings {
     pub volume: f32,
     /// Stable CPAL device id. `None` follows the operating-system default.
     pub output_device: Option<String>,
+    /// Songs downloaded at once.
+    pub parallel_downloads: u8,
+    pub theme: Theme,
+    pub layout: Layout,
+    pub offline_sort: OfflineSort,
+    /// Download new versions of MTUI and install them when it closes.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -381,6 +463,11 @@ impl Default for Settings {
             image_renderer: ImageRenderer::default(),
             volume: 1.0,
             output_device: None,
+            parallel_downloads: DEFAULT_PARALLEL_DOWNLOADS,
+            theme: Theme::default(),
+            layout: Layout::default(),
+            offline_sort: OfflineSort::default(),
+            auto_update: true,
         }
     }
 }
@@ -633,6 +720,11 @@ mod tests {
             image_renderer: ImageRenderer::Kitty,
             volume: 0.65,
             output_device: Some("Wasapi:test-output".to_string()),
+            parallel_downloads: 3,
+            theme: Theme::HighContrast,
+            layout: Layout { sidebar_width: Some(420), ..Layout::default() },
+            offline_sort: OfflineSort::Newest,
+            auto_update: false,
         })
         .unwrap();
         assert!(body.contains("tray_click_pauses"));
@@ -651,6 +743,10 @@ mod tests {
             settings.output_device.as_deref(),
             Some("Wasapi:test-output")
         );
+        assert_eq!(settings.theme, Theme::HighContrast);
+        assert_eq!(settings.layout.sidebar_width, Some(420));
+        assert_eq!(settings.offline_sort, OfflineSort::Newest);
+        assert!(!settings.auto_update);
     }
 
     #[test]

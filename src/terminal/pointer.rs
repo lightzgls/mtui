@@ -104,6 +104,7 @@ impl Pointer {
                     None => {}
                 }
                 if matches!(event.kind, MouseEventKind::Up(_)) {
+                    if matches!(self.capture, Some(Capture::Divider(..))) { app.save_layout(); }
                     self.capture = None;
                     self.last_click = None;
                     if let Some(press) = self.press.take()
@@ -130,7 +131,10 @@ impl Pointer {
                 self.press = None;
                 self.last_click = None;
                 let up = event.kind == MouseEventKind::ScrollUp;
-                if app.precision_volume && mouse.over_cover(x, y) {
+                if matches!(app.overlay, crate::app::Overlay::Downloads) {
+                    // The panel can cover volume and queue controls.
+                    app.handle_mouse_scroll(!up)?;
+                } else if app.precision_volume && mouse.over_cover(x, y) {
                     app.handle_mouse_action(MouseAction::AdjustPrecisionVolume(up))?;
                 } else if mouse.over_volume(x, y) {
                     app.handle_mouse_action(MouseAction::AdjustVolume(up))?;

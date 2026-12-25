@@ -2143,6 +2143,7 @@ fn drawn_screen(
                     has_player: true,
                     accepts_input: true,
                     symbols,
+                    downloads: None,
                 },
                 &mut mouse,
             );
@@ -2213,7 +2214,7 @@ fn drawn_screen(
                 footer,
                 &mut mouse,
             );
-            palette::apply(frame, Some(cover), None);
+            palette::apply(frame, crate::runtime::config::Theme::Cover, Some(cover), None);
         })
         .unwrap();
     (terminal.backend().buffer().clone(), mouse)
@@ -2346,7 +2347,7 @@ fn footer_controls_keep_clear_side_and_bottom_margins() {
             let content = shell::footer_content(outer);
             #[cfg(windows)]
             {
-                let (r, g, b) = canvas_color(Some(&cover));
+                let (r, g, b) = canvas_color(crate::runtime::config::Theme::Cover, Some(&cover));
                 assert_eq!(buf[(outer.x, outer.bottom() - 1)].bg, Color::Rgb(r, g, b));
                 assert_eq!(
                     buf[(outer.right() - 1, outer.bottom() - 1)].bg,

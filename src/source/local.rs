@@ -88,7 +88,9 @@ pub(crate) fn open(id: &str) -> Result<std::fs::File> {
     Ok(std::fs::File::open(path)?)
 }
 
+mod space;
 mod storage;
+pub(crate) use space::*;
 pub(crate) use storage::*;
 #[cfg(test)]
 mod tests {
@@ -110,7 +112,7 @@ mod tests {
     #[test]
     fn rejects_paths_and_non_video_ids_before_starting_a_helper() {
         for id in ["../track.mp3", "local:foo", "a/bcdefghij", ""] {
-            assert!(download(&YouTube::default(), fixture_track(id), Format::M4a).is_err());
+            assert!(download(&YouTube::default(), fixture_track(id), Format::M4a, &Progress::default()).is_err());
         }
     }
 
@@ -122,10 +124,10 @@ mod tests {
             .with_js_runtime(std::env::var("MTUI_JS_RUNTIME").ok());
         println!(
             "{}",
-            download(&yt, fixture_track("aqz-KE-bpKQ"), Format::M4a).unwrap()
+            download(&yt, fixture_track("aqz-KE-bpKQ"), Format::M4a, &Progress::default()).unwrap()
         );
         assert_eq!(
-            download(&yt, fixture_track("aqz-KE-bpKQ"), Format::M4a).unwrap(),
+            download(&yt, fixture_track("aqz-KE-bpKQ"), Format::M4a, &Progress::default()).unwrap(),
             "Already downloaded"
         );
     }

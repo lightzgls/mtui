@@ -42,6 +42,13 @@ checksum, and preserves your account data and settings. Installed copies update
 in their existing directory; portable copies replace their current executable.
 Playback stops for the restart. A failed download leaves the running app intact.
 
+**Automatic updates** are on by default on Windows and Linux. Once a day MTUI
+looks for a newer stable release, downloads it in the background and installs it
+after you close MTUI, so playback is never interrupted. To install a downloaded
+update at once, select **Settings → Updates**. To update only when you choose,
+turn off **Settings → Automatic updates**. Copies you build from source are never
+replaced automatically.
+
 **Linux (x64, recommended)** — run without `sudo`:
 
 ```sh
@@ -218,9 +225,11 @@ and test the packages on four distribution families before publishing. See the
 
 ### First-Launch Downloads
 
-On first run, MTUI finds `yt-dlp` on `PATH` or downloads a private copy. If
-`yt-dlp` cannot find a supported JavaScript runtime, MTUI reuses Deno, Node.js, or
-Bun from `PATH`, or installs Deno privately. MTUI also installs a pinned local
+On first run, MTUI finds `yt-dlp` on `PATH` or downloads a private copy. It
+updates that private copy in the background at most once a day; a copy on `PATH`
+is left for you to update. If `yt-dlp` cannot find a supported JavaScript
+runtime, MTUI reuses Deno, Node.js, or Bun from `PATH`, or installs Deno
+privately. MTUI also installs a pinned local
 copy of the GPL-3.0 `bgutil-ytdlp-pot-provider` and its production dependencies so
 YouTube's protected audio streams can play at normal quality. These automatic
 installs require network access but not administrator access.
@@ -287,8 +296,14 @@ matching surfaces, and an accent throughout the app.
 
 Drag the sidebar's left border to change its width, or the line above its tabs
 to resize the artwork. In Now Playing, drag between the cover and panels or
-along the Lyrics heading. MTUI keeps these sizes while it is running and
-limits dragging when the terminal is too small.
+along the Lyrics heading. MTUI remembers these sizes and
+limits dragging when the terminal is too small. To restore the original sizes,
+open **Settings → Appearance → Panel sizes** and press Enter.
+
+**Colors.** The interface takes its color from the current cover. To keep one
+color instead, open **Settings → Appearance → Colors** and choose Mint, Blue,
+Amber or Neutral. **High contrast** uses a black background and keeps text
+readable whatever the cover looks like. Artwork itself never changes.
 
 The active page and panel are highlighted. Normal playback gives about 60% of
 the content width to the artwork, with the track title and artist directly below
@@ -438,6 +453,11 @@ Complete Google's flow and the window closes as soon as the session is ready.
 MTUI stores the resulting YouTube session cookies in its private configuration
 directory; it does not receive the password entered into the page.
 
+MTUI sends the session only to YouTube itself. It never passes it to yt-dlp,
+the fallback for songs YouTube does not serve directly, because YouTube may ban
+accounts used with yt-dlp. An age-restricted or Premium-only song may therefore
+fail to play when YouTube refuses the direct request.
+
 Radio queues use this saved session so YouTube Music can personalize the tracks
 it recommends. Initial queues, additional pages, and fallback stations all use
 the current session. Without a saved session, radio remains available anonymously.
@@ -519,12 +539,15 @@ the selected setting's detail in narrower terminals. Unavailable controls are di
 |---|---|---|
 | Audio output | Yes | Yes |
 | Precision volume | Yes | Yes |
+| Colors | Yes | Yes |
 | Cover style | Yes | Yes |
 | Artwork display | Yes, terminal-dependent | Yes, terminal-dependent |
+| Panel sizes | Yes | Yes |
 | Discord presence | Yes, Discord must be running | Yes, Discord must be running |
 | Keep tray icon visible | Yes | No |
 | Click tray icon to pause / resume | Yes | No |
 | Download folder | Yes | Yes |
+| Automatic updates | Yes | Yes, writable installation |
 | Updates | Yes | Yes, writable installation |
 
 Playback, appearance, the download folder, and Discord are also available on macOS.
@@ -642,9 +665,37 @@ your terminal blocks clipboard access, the report is also shown on screen.
 for the playing track. For another song, select it and choose **Download
 selected song** from the `.` menu. Use **Download** in an album or playlist
 header to save the entire collection. Only download music you have permission
-to save. MTUI uses yt-dlp and processes one song at a time, skipping duplicate
-IDs and existing downloads. Keep the app open. **Cancel pending downloads**
-in the menu lets the current song finish.
+to save. MTUI uses yt-dlp and downloads two songs at once, skipping duplicate
+IDs and existing downloads. Keep the app open while songs download. **Cancel pending downloads**
+in the menu lets the current songs finish.
+
+The header shows progress for the whole session. Click it, or choose **Manage
+downloads** in the menu, to manage the queue. Pick a song with the arrow keys,
+the wheel or a click, then press `x` to remove it (or skip it while it is
+downloading), `t` to download it next, Alt+Up/Down to reorder it, or Enter to
+retry it after a failure. `p` pauses after the current songs, `s` stops
+everything, `c` cancels pending songs, `r` retries all failures and `n`
+switches between one, two and three songs at once. More at once is faster but
+makes YouTube more likely to refuse downloads. The time left appears after the
+first song.
+
+When YouTube refuses downloads, MTUI keeps the songs in the queue, waits 1, 5,
+15 and then 30 minutes between tries, and continues one song at a time. Press
+`p` to try at once. A song refused three times on its own is marked as failed.
+
+Downloads never use your YouTube account, even when you are signed in. Reading
+the song list of a playlist does, because it may be private. To stay under
+YouTube's limits, the first 50 songs download at full speed and the rest are
+spaced out to about 200 an hour.
+
+MTUI estimates the size of a queue before downloading it. If it would leave
+less than 500 MB free, downloads stay paused until you press `p`. They also
+pause if the drive fills up later.
+
+Closing MTUI keeps the waiting and failed songs in `download-queue.json` in the
+configuration directory. The next start shows them as paused. Choose **Resume
+downloads** in the menu, or press `p` in the Downloads panel, to continue. A
+song interrupted by closing starts again from the beginning.
 
 Choose M4A (original AAC), MP3 (320 kbps) or FLAC. Conversion from AAC to
 FLAC cannot restore lost audio detail. MP3 and FLAC require FFmpeg beside
@@ -680,6 +731,14 @@ Offline music shows storage usage. Click **Downloaded** on the player or
 open a downloaded song's menu to manage its file and **Remove download**.
 MTUI keeps verification records in its configuration directory. Only files
 matching a download record can be removed from the app.
+
+Press `o` in Offline, or click **Sort**, to order songs by title, artist, album
+or newest. MTUI remembers the choice. Sorting by album lists the albums: click
+one or press Enter to open it, then Enter to play from the selected song.
+**Play album** plays all of it, and Esc or **All albums** returns to the list.
+Songs in an album appear in the order they were added to the folder, because
+the files have no track numbers. Albums that share a title are shown as one.
+Files you add yourself appear under **No album**.
 
 **Listening history.** Open **Library → History** or **Menu → Listening history** to see recorded
 plays grouped by local calendar day, newest first. Each row shows the cover

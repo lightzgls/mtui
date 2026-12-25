@@ -15,28 +15,34 @@ use crate::app::browse::navigation::moved_cursor;
 pub enum Setting {
     Output,
     PrecisionVolume,
+    Theme,
     Cover,
     Renderer,
+    Layout,
     KeyHints,
     Discord,
     Tray,
     TrayClick,
     DownloadFolder,
+    AutoUpdate,
     Updates,
     Terminal,
 }
 
 impl Setting {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Output,
         Self::PrecisionVolume,
+        Self::Theme,
         Self::Cover,
         Self::Renderer,
+        Self::Layout,
         Self::KeyHints,
         Self::Discord,
         Self::Tray,
         Self::TrayClick,
         Self::DownloadFolder,
+        Self::AutoUpdate,
         Self::Updates,
         Self::Terminal,
     ];
@@ -51,9 +57,9 @@ impl Setting {
     pub fn section(self) -> &'static str {
         match self {
             Self::Output | Self::PrecisionVolume => "Playback",
-            Self::Cover | Self::Renderer | Self::KeyHints => "Appearance",
+            Self::Theme | Self::Cover | Self::Renderer | Self::Layout | Self::KeyHints => "Appearance",
             Self::Discord | Self::Tray | Self::TrayClick => "Integrations",
-            Self::DownloadFolder | Self::Updates | Self::Terminal => "App",
+            Self::DownloadFolder | Self::AutoUpdate | Self::Updates | Self::Terminal => "App",
         }
     }
 
@@ -61,12 +67,15 @@ impl Setting {
         match self {
             Self::Output => "Audio output",
             Self::PrecisionVolume => "Precision volume",
+            Self::Theme => "Colors",
+            Self::Layout => "Panel sizes",
             Self::Cover => "Cover style",
             Self::Renderer => "Artwork display",
             Self::KeyHints => "Show key hints",
             Self::Discord => "Discord presence",
             Self::Tray => "Keep tray icon visible",
             Self::TrayClick => "Click tray icon to pause / resume",
+            Self::AutoUpdate => "Automatic updates",
             Self::Updates => "Updates",
             Self::DownloadFolder => "Download folder",
             Self::Terminal => "Open MTUI with",
@@ -77,12 +86,15 @@ impl Setting {
         match self {
             Self::Output => "System default follows your operating system's audio output.",
             Self::PrecisionVolume => "Scroll over the current song's cover to change volume by 1% per wheel step.",
+            Self::Theme => "Follow the current song's cover, or keep one color. High contrast makes all text easy to read.",
+            Self::Layout => "Drag the lines between panels to resize them. Press Enter here to restore the original sizes.",
             Self::Cover => "Choose detailed artwork or a cover drawn with text.",
             Self::Renderer => "Automatic detects support; Kitty and SIXEL need a compatible terminal.",
             Self::KeyHints => "Show subtle shortcuts beside buttons and in menus. The keyboard reference remains available in Help.",
             Self::Discord => "Share your current song and playback state on Discord.",
             Self::Tray => "Keep tray controls available while the terminal is open.",
             Self::TrayClick => "Left-click pauses or resumes the same song. Right-click and choose Show the player to open MTUI.",
+            Self::AutoUpdate => "Download new versions in the background and install them when you close MTUI.",
             Self::Updates => "Check for new versions and install them here.",
             Self::DownloadFolder => "Choose where to save downloads and scan for offline music. Existing files stay in their current folder.",
             Self::Terminal => "Choose the window used next time MTUI opens. Windows Terminal falls back to the native console if unavailable.",
@@ -90,11 +102,11 @@ impl Setting {
     }
 
     pub fn is_toggle(self) -> bool {
-        matches!(self, Self::PrecisionVolume | Self::KeyHints | Self::Discord | Self::Tray | Self::TrayClick)
+        matches!(self, Self::PrecisionVolume | Self::KeyHints | Self::Discord | Self::Tray | Self::TrayClick | Self::AutoUpdate)
     }
 
     pub fn enabled(self) -> bool {
-        cfg!(windows) || (!self.windows_only() && (self != Self::Updates || cfg!(target_os = "linux")))
+        cfg!(windows) || (!self.windows_only() && (!matches!(self, Self::Updates | Self::AutoUpdate) || cfg!(target_os = "linux")))
     }
 
     pub fn windows_only(self) -> bool {
@@ -104,7 +116,7 @@ impl Setting {
     pub fn platforms(self) -> &'static str {
         if self.windows_only() {
             "Windows only"
-        } else if self == Self::Updates {
+        } else if matches!(self, Self::Updates | Self::AutoUpdate) {
             "Win + Linux"
         } else {
             "All platforms"
@@ -118,6 +130,7 @@ pub enum ChoiceValue {
     Cover(CoverStyle),
     Renderer(ImageRenderer),
     Terminal(config::TerminalHost),
+    Theme(config::Theme),
 }
 
 #[derive(Debug, Clone)]
@@ -272,6 +285,8 @@ impl App {
                 value: match setting {
                     Setting::Output => self.output_device_label().to_string(),
                     Setting::PrecisionVolume => if self.precision_volume { "On" } else { "Off" }.to_string(),
+                    Setting::Theme => self.theme.label().to_string(),
+                    Setting::Layout => if self.splits.layout == config::Layout::default() { "Original" } else { "Custom" }.to_string(),
                     Setting::Cover => cover_label(self.cover_style).to_string(),
                     Setting::Renderer => renderer_label(self.image_renderer).to_string(),
                     Setting::KeyHints => if self.show_key_hints { "On" } else { "Off" }.to_string(),
@@ -280,6 +295,7 @@ impl App {
                     }
                     Setting::Tray => if self.start_in_tray { "On" } else { "Off" }.to_string(),
                     Setting::TrayClick => if self.tray_click_pauses { "On" } else { "Off" }.to_string(),
+                    Setting::AutoUpdate => if self.auto_update { "On" } else { "Off" }.to_string(),
                     Setting::Updates => self.updater.label(),
                     Setting::DownloadFolder => local::directory_override()
                         .or_else(|| self.download_dir.clone())
@@ -302,6 +318,8 @@ impl App {
                     }))
                     .collect()
             }
+            Setting::Theme => config::Theme::ALL
+                .into_iter().map(|value| (value.label().to_string(), ChoiceValue::Theme(value))).collect(),
             Setting::Cover => [CoverStyle::Pixel, CoverStyle::ColoredAscii]
                 .into_iter()
                 .map(|value| (cover_label(value).to_string(), ChoiceValue::Cover(value)))
@@ -322,7 +340,7 @@ impl App {
                 )
             })
             .collect(),
-            Setting::PrecisionVolume | Setting::KeyHints | Setting::Discord | Setting::Tray | Setting::TrayClick | Setting::Updates | Setting::DownloadFolder => Vec::new(),
+            Setting::PrecisionVolume | Setting::Layout | Setting::KeyHints | Setting::Discord | Setting::Tray | Setting::TrayClick | Setting::AutoUpdate | Setting::Updates | Setting::DownloadFolder => Vec::new(),
         };
         values
             .into_iter()
@@ -332,6 +350,7 @@ impl App {
                     ChoiceValue::Cover(style) => *style == self.cover_style,
                     ChoiceValue::Renderer(renderer) => *renderer == self.image_renderer,
                     ChoiceValue::Terminal(host) => *host == self.terminal_host,
+                    ChoiceValue::Theme(theme) => *theme == self.theme,
                 };
                 Choice {
                     label,
@@ -351,6 +370,65 @@ impl App {
             }
             Err(error) => self.status = format!("could not save terminal preference: {error:#}"),
         }
+    }
+
+    fn set_theme(&mut self, theme: config::Theme) {
+        let settings = config::Settings { theme, ..self.current_settings() };
+        match settings.save() {
+            Ok(()) => {
+                self.theme = theme;
+                self.status = format!("colors set to {}", theme.label().to_lowercase());
+            }
+            Err(error) => self.status = format!("could not save colors: {error:#}"),
+        }
+    }
+
+    /// Keeps dragged panel sizes for the next start.
+    pub(crate) fn save_layout(&mut self) {
+        self.save_view("panel sizes");
+    }
+
+    /// Saves what the pages remember by themselves, outside Settings.
+    pub(in crate::app) fn save_view(&mut self, what: &str) {
+        if self.remember_view
+            && let Err(error) = self.current_settings().save()
+        {
+            crate::runtime::diagnostics::error("config", &format!("could not save the {what}: {error:#}"));
+            self.status = format!("could not save the {what}");
+        }
+    }
+
+    fn toggle_auto_update(&mut self) {
+        let enabled = !self.auto_update;
+        let settings = config::Settings { auto_update: enabled, ..self.current_settings() };
+        match settings.save() {
+            Ok(()) => {
+                self.auto_update = enabled;
+                self.updater.set_automatic(enabled && self.remember_view);
+                self.status = if enabled {
+                    "New versions install when you close MTUI"
+                } else {
+                    "MTUI updates only when you choose to"
+                }.into();
+            }
+            Err(error) => self.status = format!("could not save the update preference: {error:#}"),
+        }
+    }
+
+    /// Hands a downloaded update to the installer as MTUI closes.
+    pub(crate) fn install_ready_update(&mut self) {
+        if let Some(package) = self.updater.take_ready()
+            && let Err(error) = crate::runtime::update::prepare_restart(package)
+        {
+            crate::runtime::diagnostics::error("update", &format!("could not install the update: {error:#}"));
+        }
+    }
+
+    fn reset_layout(&mut self) {
+        self.splits.layout = config::Layout::default();
+        self.status = "panel sizes restored".into();
+        self.save_layout();
+        self.preferences.notice = Some((self.status.clone(), self.status.starts_with("could not")));
     }
 
     pub(in crate::app) fn handle_preferences_intent(&mut self, intent: Intent) {
@@ -409,6 +487,8 @@ impl App {
                 } else if setting == Setting::Updates {
                     self.updater.activate();
                     self.update_notice();
+                } else if setting == Setting::Layout {
+                    self.reset_layout();
                 } else if setting.is_toggle() {
                     self.change_setting(setting, true);
                 } else {
@@ -436,6 +516,7 @@ impl App {
                     ChoiceValue::Cover(style) => self.set_cover_style(style),
                     ChoiceValue::Renderer(renderer) => self.set_image_renderer(renderer),
                     ChoiceValue::Terminal(host) => self.set_terminal_host(host),
+                    ChoiceValue::Theme(theme) => self.set_theme(theme),
                 }
                 self.preferences.notice =
                     Some((self.status.clone(), self.status.starts_with("could not")));
@@ -449,6 +530,12 @@ impl App {
             Setting::DownloadFolder => return self.edit_download_folder(),
             Setting::Output => self.cycle_audio_output(forward),
             Setting::PrecisionVolume => self.toggle_precision_volume(),
+            Setting::Theme => {
+                let themes = config::Theme::ALL;
+                let index = themes.iter().position(|theme| *theme == self.theme).unwrap_or(0);
+                let step = if forward { 1 } else { themes.len() - 1 };
+                self.set_theme(themes[(index + step) % themes.len()]);
+            }
             Setting::Cover => self.cycle_cover_style(forward),
             Setting::Renderer => self.cycle_image_renderer(forward),
             Setting::Terminal => {
@@ -471,7 +558,8 @@ impl App {
             Setting::Discord => self.toggle_presence(),
             Setting::Tray => self.toggle_start_in_tray(),
             Setting::TrayClick => self.toggle_tray_click_pauses(),
-            Setting::Updates => return,
+            Setting::AutoUpdate => self.toggle_auto_update(),
+            Setting::Updates | Setting::Layout => return,
         }
         self.preferences.notice = Some((self.status.clone(), self.status.starts_with("could not")));
     }
@@ -483,11 +571,16 @@ impl App {
     }
 
     pub(in crate::app) fn poll_update(&mut self) {
+        let was_ready = self.updater.ready();
+        self.updater.tick(std::time::Instant::now());
         if let Some(package) = self.updater.poll() {
             match crate::runtime::update::prepare_restart(package) {
                 Ok(()) => self.should_quit = true,
                 Err(error) => self.updater.fail(format!("Could not install the update: {error:#}")),
             }
+        }
+        if self.updater.ready() && !was_ready && self.status.is_empty() {
+            self.status = "A new version of MTUI installs when you close it".into();
         }
         self.update_notice();
     }
@@ -589,6 +682,11 @@ impl App {
             image_renderer: self.image_renderer,
             volume: self.volume_save.map_or_else(|| self.snapshot().volume, |(_, volume)| volume),
             output_device: self.output_device.clone(),
+            parallel_downloads: self.downloads.parallel,
+            theme: self.theme,
+            layout: self.splits.layout,
+            offline_sort: self.offline_sort,
+            auto_update: self.auto_update,
         }
     }
 
@@ -808,7 +906,7 @@ mod tests {
                     assert_eq!(setting.platforms(), "Windows only");
                     assert_eq!(setting.enabled(), cfg!(windows));
                 }
-                Setting::Updates => {
+                Setting::Updates | Setting::AutoUpdate => {
                     assert_eq!(setting.platforms(), "Win + Linux");
                     assert_eq!(setting.enabled(), cfg!(any(windows, target_os = "linux")));
                 }

@@ -116,25 +116,45 @@ pub(super) fn render_offline(frame: &mut Frame, app: &mut App, area: Rect, mouse
     let visible = usize::from(layout.list.height / layout.row_height);
     app.listening_history.viewport(visible);
     let history = &app.listening_history;
-    let current = history.track(history.selected);
-    let tracks: Vec<_> = (history.offset..(history.offset + visible).min(history.rows.len()))
-        .filter_map(|index| Some((index, history.track(index)?)))
+    let albums = history.album_list();
+    let row = |index| match albums {
+        Some(albums) => albums.get(index).map(album_row),
+        None => history.track(index),
+    };
+    let current = row(history.selected);
+    let tracks: Vec<_> = (history.offset..(history.offset + visible).min(history.len()))
+        .filter_map(|index| Some((index, row(index)?)))
         .collect();
+    let open_row = |index| if albums.is_some() { MouseAction::OpenOfflineAlbum(index) }
+        else { MouseAction::PlayHistoryTrack(index) };
     let filtered = history.editing || !history.query.is_empty();
     let detail = if filtered {
         format!("Filter · {}{}", history.query, if history.editing { "▏" } else { "" })
+    } else if let Some(album) = history.opened_album() {
+        let length = clock(history.rows.iter().filter_map(|play| play.duration)
+            .map(std::time::Duration::from_secs).sum());
+        let artist = if album.artist.is_empty() { String::new() } else { format!("{} · ", album.artist) };
+        format!("{artist}{} · {length}", songs_label(history.rows.len()))
     } else {
-        format!("{} songs · {:.1} MB downloaded", history.rows.len(), app.download_size() as f64 / 1e6)
+        let albums = albums.map_or_else(String::new, |albums| format!("{} albums · ", albums.len()));
+        format!("{albums}{} · {:.1} MB downloaded", songs_label(history.rows.len()), app.download_size() as f64 / 1e6)
     };
+    let heading = history.opened_album().map_or("Offline music", |album| &album.title);
     let lines = vec![
-        Line::styled("Offline music", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+        Line::styled(truncate(heading, usize::from(text.width)), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
         Line::styled(detail, Style::default().fg(Color::Gray)),
     ];
     frame.render_widget(Paragraph::new(lines), text);
     if text.height >= 4 {
         let mut x = text.x;
+        let sort = format!(" Sort: {} ", history.sort.label());
+        let opened = history.opened_album().is_some();
         let buttons = [
-            (" Play ", current.as_ref().map(|_| MouseAction::PlayHistoryTrack(0))),
+            (if albums.is_some() { " Play album " } else { " Play " }, current.as_ref().map(|_| {
+                if albums.is_some() { MouseAction::PlayOfflineAlbum(history.selected) } else { MouseAction::PlayHistoryTrack(0) }
+            })),
+            (" All albums ", opened.then_some(MouseAction::CloseOfflineAlbum)),
+            (sort.as_str(), (!opened).then_some(MouseAction::SortOfflineMusic)),
             (" Filter ", Some(MouseAction::FilterOfflineMusic)),
             (" Refresh ", Some(MouseAction::RefreshOfflineMusic)),
         ];
@@ -182,12 +202,31 @@ pub(super) fn render_offline(frame: &mut Frame, app: &mut App, area: Rect, mouse
             frame, row, track, (index + 1).to_string(),
             *index == history.selected, &mut tiles, app.graphics,
         );
-        mouse.targets.push(MouseTarget::Area(row, MouseAction::PlayHistoryTrack(*index)));
+        mouse.targets.push(MouseTarget::Area(row, open_row(*index)));
         if row.height >= 2 && row.width >= 40 {
             wanted.push(track.id.clone());
         }
     }
     app.want_offline_covers(wanted);
+}
+
+fn songs_label(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "song" } else { "songs" })
+}
+
+/// An album drawn as a song row, under the artwork of its first song.
+fn album_row(album: &crate::app::browse::listening_history::Album) -> Track {
+    let songs = songs_label(album.songs);
+    let (uploader, count) = if album.artist.is_empty() { (songs, None) } else { (album.artist.clone(), Some(songs)) };
+    Track {
+        id: album.cover.clone(),
+        title: album.title.clone(),
+        uploader,
+        album: count,
+        duration: album.duration,
+        artist_ref: None,
+        additional_artists: Vec::new(),
+    }
 }
 
 fn draw(
@@ -842,6 +881,7 @@ mod tests {
                                 has_player: true,
                                 accepts_input: true,
                                 symbols: crate::terminal::navigation::Symbols::ALL,
+                                downloads: None,
                             },
                             &mut mouse,
                         );

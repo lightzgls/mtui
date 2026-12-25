@@ -490,6 +490,7 @@ fn browse_endpoint_as(
     endpoint: &BrowseEndpoint,
     client_version: &str,
 ) -> Result<Value> {
+    let cookies = http.account(cookies);
     let request = browse_request(http, cookies, endpoint, client_version)?;
     let (status, raw) = http.send(request)?;
     if status == 401 && let Some(cookies) = cookies { crate::session::authentication_failed(cookies); }
@@ -540,6 +541,7 @@ fn post_as(
     client_version: &str,
     extra: Value,
 ) -> Result<Value> {
+    let cookies = http.account(cookies);
     let request = post_request_as(http, url, cookies, client_version, extra)?;
     let (status, raw) = http.send(request)?;
     if status == 401 && let Some(cookies) = cookies {
@@ -594,7 +596,7 @@ pub(in crate::source) fn post_request_as(
     // All three headers or none: Google checks the signature against the origin
     // it was signed for, and a signed request with no cookie behind it is
     // refused exactly as an unsigned one with a cookie would be.
-    if let Some(cookies) = cookies {
+    if let Some(cookies) = http.account(cookies) {
         let now = sapisid::unix_now();
         request = request
             .header(reqwest::header::COOKIE, cookies.header())

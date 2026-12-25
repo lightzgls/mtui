@@ -92,6 +92,7 @@ pub fn render(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap) {
             has_player: app.now.is_some(),
             accepts_input: app.menu().is_none() && !app.overlay.is_open(),
             symbols: crate::terminal::navigation::current(),
+            downloads: app.download_badge(),
         },
         mouse,
     );
@@ -149,7 +150,7 @@ pub fn render(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap) {
     // Over everything, including the cover pane's cells.
     render_overlay(frame, app, mouse);
     modals::menu::render(frame, app, mouse);
-    palette::apply(frame, app.cover.as_ref(), if app.cover_style == CoverStyle::ColoredAscii {
+    palette::apply(frame, app.theme, app.cover.as_ref(), if app.cover_style == CoverStyle::ColoredAscii {
         cover_area.or(sidebar_cover)
     } else { None });
 }
@@ -196,8 +197,8 @@ fn render_playing_cover(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap,
 }
 
 #[cfg(windows)]
-pub fn canvas_color(cover: Option<&Cover>) -> (u8, u8, u8) {
-    palette::background(cover)
+pub fn canvas_color(theme: crate::runtime::config::Theme, cover: Option<&Cover>) -> (u8, u8, u8) {
+    palette::background(theme, cover)
 }
 
 #[cfg(test)]
