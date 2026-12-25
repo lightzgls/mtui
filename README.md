@@ -6,6 +6,8 @@ A lightweight YouTube Music player with cover art, lyrics, playlists, and contro
 
 **[Download for Windows](https://github.com/lightzgls/mtui/releases/latest)** · [Linux installation](docs/usage.md#installation) · [See it in action](#preview) · [Usage guide](docs/usage.md) · [Report an issue](https://github.com/lightzgls/mtui/issues)
 
+[![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Flightzgls%2Fmtui%2Fdownload-stats%2Fbadge.json)](https://github.com/lightzgls/mtui/tree/download-stats)
+
 ![MTUI playing music in a terminal, with pixel cover art, a queue, and playback controls](assets/previews/v0.11.8/queue-and-lyrics-screenshot.png)
 
 - **Mouse or keyboard.** Click to select a song, double-click or press Enter to play, and drag to seek or reorder upcoming songs.

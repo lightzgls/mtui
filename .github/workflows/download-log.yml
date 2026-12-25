@@ -1,0 +1,57 @@
+name: Download log
+
+on:
+  schedule:
+    # Once a day, away from the busy start of the hour.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  # Runs once when this is first added or later changed.
+  push:
+    branches: [main]
+    paths: [.github/workflows/download-log.yml, scripts/download-stats.py]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: download-log
+
+jobs:
+  log:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The log has its own branch, so main gets no daily commits. Pushing with
+      # the workflow's own token starts no other workflow.
+      - name: Open the log
+        run: |
+          found=0
+          git ls-remote --exit-code --heads origin download-stats || found=$?
+          if [[ $found == 0 ]]; then
+            git fetch --depth 1 origin download-stats
+            git worktree add --detach stats FETCH_HEAD
+          elif [[ $found == 2 ]]; then
+            git worktree add --detach stats
+            git -C stats switch --orphan download-stats
+          else
+            exit "$found"
+          fi
+
+      - name: Add today's counts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Visitor counts need a token with read access to Administration, which
+          # the workflow's own token cannot have. Optional.
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+        run: python3 scripts/download-stats.py stats
+
+      - name: Save the log
+        working-directory: stats
+        run: |
+          git add -A
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Log downloads for $(date -u +%F)"
+          git push origin HEAD:refs/heads/download-stats
