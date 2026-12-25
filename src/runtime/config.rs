@@ -131,15 +131,22 @@ impl Cookies {
         &self.sapisid
     }
 
-    /// Binds durable reports to the exact credentials without storing cookies.
+    /// Binds durable reports to the account without storing cookies. Renewing
+    /// the sign-in must not orphan plays that are still waiting to be sent.
     pub fn report_scope(&self) -> String {
-        use sha2::{Digest, Sha256};
-
-        format!("{:x}", Sha256::digest(self.header.as_bytes()))
+        self.account_key()
     }
 
-    /// Names the signed-in account without storing cookies. Unlike the report
-    /// scope, it survives the cookie rotation of an ordinary renewal.
+    /// Whether a report was collected under this account. Versions up to
+    /// 0.12.1 named the exact cookies instead.
+    pub fn owns_report(&self, scope: &str) -> bool {
+        use sha2::{Digest, Sha256};
+
+        scope == self.report_scope() || scope == format!("{:x}", Sha256::digest(self.header.as_bytes()))
+    }
+
+    /// Names the signed-in account without storing cookies. It survives new
+    /// cookies from a renewal or from signing in to the same account again.
     pub fn account_key(&self) -> String {
         use sha2::{Digest, Sha256};
 
@@ -179,6 +186,10 @@ pub struct Import {
     /// cookie died, and it says so by refusing -- but it is what makes a stale
     /// import legible when someone looks at the file.
     pub at: u64,
+    /// Unix seconds of the last renewal, or 0 if there was none yet. Several
+    /// open copies of MTUI share it, so that only one of them asks.
+    #[serde(default)]
+    pub renewed: u64,
 }
 
 impl Import {
@@ -460,9 +471,10 @@ pub struct Settings {
     pub offline_sort: OfflineSort,
     /// Download new versions of MTUI and install them when it closes.
     pub auto_update: bool,
-    /// Let yt-dlp use the account when a song plays no other way. YouTube may
-    /// ban accounts for that, so it stays off unless chosen.
-    pub account_fallback: bool,
+    /// Ask for age-restricted songs with the account, once there is one.
+    /// v0.12.1 saved `account_fallback`, which was off unless chosen and meant
+    /// more than these songs, so its value is not taken over.
+    pub age_restricted_songs: bool,
 }
 
 impl Default for Settings {
@@ -483,7 +495,7 @@ impl Default for Settings {
             layout: Layout::default(),
             offline_sort: OfflineSort::default(),
             auto_update: true,
-            account_fallback: false,
+            age_restricted_songs: true,
         }
     }
 }
@@ -551,6 +563,10 @@ impl Settings {
 
     pub fn save(mut self) -> Result<()> {
         self.volume = normalize_volume(self.volume);
+        // Tests change volume and other choices all the time. Only those with a
+        // folder of their own may save them, never to the developer's own file.
+        #[cfg(test)]
+        if std::env::var_os(crate::app::testing::scenarios::CONFIG_ROOT).is_none() { return Ok(()); }
         let dir = dir()?;
         fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
         let path = dir.join(SETTINGS_FILE);
@@ -648,6 +664,14 @@ mod tests {
     }
 
     #[test]
+    fn tests_never_save_to_the_real_settings() {
+        let read = || dir().ok().and_then(|dir| fs::metadata(dir.join(SETTINGS_FILE)).ok()?.modified().ok());
+        let before = read();
+        Settings { volume: 0.123, ..Settings::default() }.save().unwrap();
+        assert_eq!(read(), before);
+    }
+
+    #[test]
     fn atomic_settings_replacement_never_exposes_partial_json() {
         use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
         let folder = std::env::temp_dir().join(format!("mtui-atomic-{}", std::process::id()));
@@ -721,7 +745,6 @@ mod tests {
         assert_eq!(legacy.volume, 1.0);
         assert_eq!(legacy.output_device, None);
         assert_eq!(legacy.terminal_host, TerminalHost::Native);
-        assert!(!legacy.account_fallback, "using the account with yt-dlp must be a choice");
     }
 
     #[test]
@@ -742,7 +765,7 @@ mod tests {
             layout: Layout { sidebar_width: Some(420), ..Layout::default() },
             offline_sort: OfflineSort::Newest,
             auto_update: false,
-            account_fallback: true,
+            age_restricted_songs: false,
         })
         .unwrap();
         assert!(body.contains("tray_click_pauses"));
@@ -765,7 +788,9 @@ mod tests {
         assert_eq!(settings.layout.sidebar_width, Some(420));
         assert_eq!(settings.offline_sort, OfflineSort::Newest);
         assert!(!settings.auto_update);
-        assert!(settings.account_fallback);
+        assert!(!settings.age_restricted_songs);
+        let older: Settings = serde_json::from_str(r#"{"account_fallback":false}"#).unwrap();
+        assert!(older.age_restricted_songs, "the new default also reaches people who update");
     }
 
     #[test]

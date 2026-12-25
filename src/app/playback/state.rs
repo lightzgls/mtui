@@ -7,6 +7,8 @@ use crate::source::Track;
 use crate::source::listening::journal::PendingReport;
 use crate::source::listening::Listening;
 
+use mtui_resolver::StreamUrl;
+
 use super::MAX_AUTO_SKIPS;
 
 const UPCOMING_SETTLED: Duration = Duration::from_secs(2);
@@ -36,11 +38,13 @@ pub(in crate::app) struct PlaybackState {
     upcoming: Option<Upcoming>,
 }
 
-/// The song the queue would play next, and whether its stream was asked for.
+/// The song the queue would play next, whether its stream was asked for, and
+/// the answer.
 struct Upcoming {
     id: String,
     since: Instant,
     requested: bool,
+    stream: Option<StreamUrl>,
 }
 
 impl PlaybackState {
@@ -96,10 +100,24 @@ impl PlaybackState {
                 due
             }
             _ => {
-                self.upcoming = Some(Upcoming { id: id.into(), since: now, requested: false });
+                self.upcoming = Some(Upcoming { id: id.into(), since: now, requested: false, stream: None });
                 false
             }
         }
+    }
+
+    /// Keeps the stream of the next song. False when another song is next now.
+    pub(in crate::app) fn keep_prepared(&mut self, id: &str, stream: StreamUrl) -> bool {
+        let Some(upcoming) = self.upcoming.as_mut().filter(|upcoming| upcoming.id == id) else {
+            return false;
+        };
+        upcoming.stream = Some(stream);
+        true
+    }
+
+    /// The prepared stream of `id`, unless it expired during a long pause.
+    pub(in crate::app) fn take_prepared(&mut self, id: &str) -> Option<StreamUrl> {
+        self.upcoming.take_if(|upcoming| upcoming.id == id)?.stream.filter(StreamUrl::is_valid)
     }
 
     /// Only a matching answer releases this track's deferred seek.

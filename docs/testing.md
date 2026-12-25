@@ -19,12 +19,12 @@ Run these commands from the project directory using PowerShell 5.1 or PowerShell
 ./scripts/test.ps1 -Suite Stress -Iterations 10 -Threads 8
 
 # Three AAC probes on localhost: decoder, recovery/Stop, and stalled seek; volume 0
-./scripts/test.ps1 -Suite Audio -AudioFixture ./target/playback-regression.m4a
+./scripts/test.ps1 -Suite Audio -AudioFixture ./target/any-song.m4a
 ```
 
 By default, the runner uses dependencies already available on the machine and `Cargo.lock`. If dependencies have not yet been downloaded on a new machine, add `-Online`. This flag allows Cargo to download dependencies; **it does not enable tests marked `#[ignore]`**. CI runs Full on Windows, Linux, and macOS.
 
-The Audio suite runs exactly three preselected local AAC tests. It requires an existing fixture file and does not download audio. The recovery probe opens an output device with the volume set to 0.
+The Audio suite runs exactly three preselected local AAC tests. It requires an existing M4A file, such as a song saved by MTUI, and does not download audio. The recovery probe opens an output device with the volume set to 0.
 
 Each run creates `target/test-runs/<timestamp>-<id>/`, containing:
 
@@ -38,6 +38,25 @@ The exit code is nonzero if any step fails. Inventory steps report zero passing 
 A separate profile does not isolate hardware, `PATH`, or process networking.
 
 If a sandbox blocks loopback HTTP or temporary directories, record this as an environment failure and rerun in an environment that allows localhost access. Do not skip tests just to turn a failing result into a passing one. `--offline` applies only to Cargo; loopback tests still use sockets.
+
+## Measuring Memory
+
+On Windows, this plays, skips and seeks real songs at volume 0 for under a minute and reports the highest memory use of MTUI and every program it starts:
+
+```powershell
+cargo test --release --bin mtui --no-run
+python scripts/measure-memory.py --limit 50 --isolated target/release/deps/mtui-<hash>.exe --ignored --exact app::testing::tests::live_listening_session --nocapture
+```
+
+Replace the test name with `live_downloads_while_playing` to save songs in every format while one plays, or with `live_streams_are_followed` to listen to two live streams. Live streams come and go: set `MTUI_TEST_LIVE_IDS` to ones that are on air.
+
+`age_restricted_songs_play` uses the account saved on this computer for one request to YouTube, so run it rarely and without `--isolated`. `MTUI_TEST_AGE_ID` chooses another song.
+
+Two ignored tests of `mtui-resolver` run a saved copy of YouTube's player script, without network or account: `unlocks_with_a_saved_script` prints the answer to each puzzle in `MTUI_TEST_PUZZLES`, and `shows_what_a_saved_script_lacks` prints what it needs in memory and which statements fail. `MTUI_TEST_SCRIPT` is the path of the script.
+
+The script counts MTUI and every program it starts. Its "at most" line is an upper limit for Task Manager's Memory column, calculated from peaks that Windows records itself, so it does not miss short spikes. It also accepts `mtui.exe` itself and reports after you quit.
+
+Tests never save to your own `settings.json`. A test about saved settings starts with `isolated_config`, which gives it a folder of its own; in any other test, saving settings does nothing.
 
 ## Testing Graphics on Windows
 
@@ -133,7 +152,7 @@ The seek regression uses a localhost AAC stream for which access is denied after
 | Storage | Old/corrupt/truncated JSON, incomplete final journal lines, no write permission, full disks, interrupted saves |
 | OS | Windows 10/11, Ubuntu 24.04, Fedora 44, Arch, openSUSE Tumbleweed, and macOS; different terminal/display sessions; desktop audio output plus headphones/Bluetooth, or no audio output |
 | Installation | Windows installer/portable; Linux curl, writable archive installations, root-managed `.deb`; regular user/root; runtime present/missing; HOME containing spaces; immutable hosts; supported x64/glibc and unsupported ARM/musl |
-| Session | Guest, signed in, expired, logout during a request, retry cooldown, clock moved backward/forward |
+| Session | Guest, signed in, expired, logout during a request, signing in again to the same or another account |
 
 The small dimensions above are robustness cases. Product requirements have not yet defined a minimum terminal size for every operation. Do not automatically classify missing buttons at 1×1 as a bug.
 

@@ -1,16 +1,12 @@
 //! Background worker for source operations.
 //!
-//! Every yt-dlp call blocks for seconds. Running one on the UI thread would
-//! freeze rendering and input for the whole duration, so all of them happen on
+//! A request can block for seconds. Running one on the UI thread would freeze
+//! rendering and input for the whole duration, so all of them happen on
 //! background workers and results are collected without blocking.
 //!
-//! Playback's yt-dlp work is intentionally serial on its completion worker:
-//! concurrent invocations would multiply the ~80 MB transient cost. The native
-//! player request stays on the source worker so audio can begin while that slow
-//! verification runs. Covers get a thread of their own -- they are one HTTPS
-//! GET with no subprocess, so they carry none of that cost, and leaving them in
-//! the same queue would let a slow thumbnail sit in front of the resolve that
-//! actually produces audio.
+//! The song that plays next is looked up on a thread of its own, so that it can
+//! never delay the song someone is waiting for. Covers get one too: a slow
+//! thumbnail must not sit in front of the lookup that produces audio.
 //!
 //! Metadata has its own thread so a resolve cannot delay opening an album or
 //! artist. History has another, with durable checkpoints and timed retries;
@@ -51,74 +47,19 @@ use crate::source::listening::journal::Journal;
 use crate::source::{ArtistRef, BrowseEndpoint, StreamUrl};
 use crate::source::{lrclib, youtube::watch};
 use crate::runtime::config::Cookies;
-use crate::source::youtube::YouTube;
-use mtui_resolver::{PlaybackSession, ResolveRequest, Resolver};
+use mtui_resolver::{Account, ResolveError, ResolveRequest, Resolver};
 
 pub type PageRequestId = u64;
 
-struct CompletionRequest {
-    id: String,
-    /// Present when no fast stream was available and this answer must start or
-    /// resume playback. Background replacements carry no title.
-    title: Option<String>,
-    bypass_cache: bool,
-    /// The song after this one. Nobody is waiting for it yet.
-    upcoming: bool,
-}
-
-impl CompletionRequest {
-    fn can_share(&self, newer: &Self) -> bool {
-        self.id == newer.id && (self.upcoming || (self.title.is_none() && newer.bypass_cache))
-    }
-}
-
-/// Completion work waiting its turn. The song being played always goes first.
-#[derive(Default)]
-struct Waiting {
-    play: Option<CompletionRequest>,
-    upcoming: Option<CompletionRequest>,
-}
-
-impl Waiting {
-    fn add(&mut self, request: CompletionRequest) {
-        if request.upcoming {
-            self.upcoming = Some(request);
-            return;
-        }
-        // A recovery stays on the same song. Anything else is a new song, with
-        // its own next one.
-        if !request.bypass_cache {
-            self.upcoming = None;
-        }
-        self.play = Some(request);
-    }
-
-    fn take(&mut self) -> Option<CompletionRequest> {
-        self.play.take().or_else(|| self.upcoming.take())
-    }
-
-    fn supersedes(&self, running: &CompletionRequest) -> bool {
-        self.play.as_ref().is_some_and(|next| !running.can_share(next))
-            || (running.upcoming && self.upcoming.as_ref().is_some_and(|next| next.id != running.id))
-    }
-
-    /// Puts an upcoming song back after a recovery of the current one took over.
-    fn put_back(&mut self, stopped: CompletionRequest) {
-        if stopped.upcoming
-            && self.upcoming.is_none()
-            && self.play.as_ref().is_some_and(|next| next.bypass_cache)
-        {
-            self.upcoming = Some(stopped);
-        }
-    }
-}
+/// The error for an age-restricted song when nobody is signed in.
+pub const AGE_NEEDS_ACCOUNT: &str = "this song is only given to a signed-in account";
 
 pub enum Request {
-    /// Finds and verifies the stream of the song that plays next. Answered into
-    /// the stream cache rather than to the UI.
+    /// Finds the stream of the song that plays next. Answered with
+    /// [`Response::Prepared`], or not at all.
     PrepareNext { id: String },
-    /// A prepared stream on its way from the completion worker to the cache.
-    Prepared { id: String, stream: StreamUrl, session: Option<PlaybackSession> },
+    /// A prepared stream on its way to the cache.
+    Prepared { id: String, stream: StreamUrl },
     ListeningHistory { request_id: PageRequestId },
     Library {
         request_id: u64,
@@ -177,11 +118,7 @@ pub enum Request {
         generation: u64,
     },
     /// Establishes a Music session in MTUI's cross-platform sign-in window.
-    MusicSignIn {
-        recover: bool,
-    },
-    /// Quiet, bounded renewal using the existing browser profile.
-    RenewMusicSession,
+    MusicSignIn,
     /// Retries the durable playback outbox after a Music session is imported.
     RetryReports,
     /// Clears account-bound pending reports on explicit logout.
@@ -292,7 +229,6 @@ pub enum Response {
     /// had.
     CookiesImported { generation: u64, browser: String },
     MusicSignInFailed { generation: u64, message: String },
-    SessionRenewed { generation: u64, result: Result<(), crate::session::RenewalFailure> },
     /// Authenticated album or playlist contents, with their own page metadata.
     Browsed {
         request_id: PageRequestId,
@@ -325,12 +261,8 @@ pub enum Response {
         title: String,
         stream: Result<StreamUrl, String>,
     },
-    /// A verified whole-file URL resolved while the native stream is already
-    /// playing. The player arms it for the point where that fast URL stops.
-    Replacement {
-        id: String,
-        stream: Result<StreamUrl, String>,
-    },
+    /// The stream of the song that plays next, found ahead of time.
+    Prepared { id: String, stream: StreamUrl },
     /// The player page's queue. `video_id` comes back so a queue for a track
     /// the user has already skipped past is dropped rather than shown.
     ///
@@ -387,7 +319,6 @@ struct AccountWork {
 }
 
 pub struct SourceWorker {
-    pub(crate) downloader: YouTube,
     #[cfg(test)]
     test_requests: Option<Sender<Request>>,
     tx: Sender<Request>,
@@ -399,7 +330,7 @@ pub struct SourceWorker {
     page_tx: Arc<Inbox>,
     art_tx: Arc<Inbox>,
     /// Kept so a sign-in thread can be handed somewhere to answer. Sign-in is
-    /// spawned on demand rather than kept resident, including scheduled renewal.
+    /// spawned on demand rather than kept resident.
     res_tx: Sender<Response>,
     rx: Receiver<Response>,
     /// How many resolves have been asked for. The source thread counts the ones
@@ -408,9 +339,8 @@ pub struct SourceWorker {
     /// see [`run`]. Shared rather than passed in the request because the count
     /// has to be readable *while* a request sits in the queue.
     resolves: Arc<AtomicU64>,
-    /// Whether playback may give yt-dlp the account as a last try. The
-    /// resolvers read it for every song, so a change applies at once.
-    account_fallback: Arc<AtomicBool>,
+    /// Whether age-restricted songs may be asked for with the account.
+    age_restricted_songs: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -423,20 +353,18 @@ impl SourceWorker {
         let (account_tx, _) = sync_channel(32);
         let (history_tx, _) = channel();
         let worker = Self {
-            downloader: YouTube::default(),
             test_requests: Some(tx.clone()), tx,
             cover_tx: Inbox::new(Kind::Cover),
             metadata_tx: Inbox::new(Kind::Browse),
             account_tx, account_generation: Arc::new(AtomicU64::new(0)),
             history_tx, page_tx: Inbox::new(Kind::Panels),
             art_tx: Inbox::new(Kind::Artwork), res_tx, rx,
-            resolves: Arc::new(AtomicU64::new(0)), account_fallback: Arc::default(), handle: None,
+            resolves: Arc::new(AtomicU64::new(0)), age_restricted_songs: Arc::default(), handle: None,
         };
         (worker, requests)
     }
 
-    pub fn spawn(yt: YouTube) -> Result<Self> {
-        let downloader = yt.clone();
+    pub fn spawn() -> Result<Self> {
         let (req_tx, req_rx) = channel::<Request>();
         let cover_req_tx = Inbox::new(Kind::Cover);
         let cover_req_rx = cover_req_tx.clone();
@@ -449,30 +377,28 @@ impl SourceWorker {
         let page_req_rx = page_req_tx.clone();
         let art_req_tx = Inbox::new(Kind::Artwork);
         let art_req_rx = art_req_tx.clone();
-        let (complete_tx, complete_rx) = channel::<CompletionRequest>();
+        let (prepare_tx, prepare_rx) = channel::<String>();
         let (res_tx, res_rx) = channel::<Response>();
         let resolves = Arc::new(AtomicU64::new(0));
         let thread_resolves = Arc::clone(&resolves);
+        let age_restricted_songs = Arc::<AtomicBool>::default();
+        let allowed = age_restricted_songs.clone();
         let cover_res_tx = res_tx.clone();
         let metadata_res_tx = res_tx.clone();
         let account_res_tx = res_tx.clone();
         let page_res_tx = res_tx.clone();
         let art_res_tx = res_tx.clone();
         let spawn_res_tx = res_tx.clone();
-        let complete_res_tx = res_tx.clone();
-        let complete_yt = yt.clone();
-        let complete_req_tx = req_tx.clone();
-        let account_fallback = Arc::<AtomicBool>::default();
-        let (source_fallback, complete_fallback) = (account_fallback.clone(), account_fallback.clone());
+        let prepared_tx = req_tx.clone();
 
         thread::Builder::new()
-            .name("mtui-stream-completion".to_string())
-            .spawn(move || run_completions(complete_yt, complete_rx, complete_res_tx, complete_req_tx, complete_fallback))
-            .context("failed to spawn stream completion worker")?;
+            .name("mtui-prepare".to_string())
+            .spawn(move || run_preparation(prepare_rx, prepared_tx))
+            .context("failed to spawn song preparation worker")?;
 
         let handle = thread::Builder::new()
             .name("mtui-source".to_string())
-            .spawn(move || run(yt, req_rx, res_tx, &thread_resolves, complete_tx, source_fallback))
+            .spawn(move || run(req_rx, res_tx, &thread_resolves, prepare_tx, &allowed))
             .context("failed to spawn source worker")?;
 
         // Both deliberately detached -- see `Drop`.
@@ -508,7 +434,6 @@ impl SourceWorker {
             .context("failed to spawn artwork worker")?;
 
         Ok(Self {
-            downloader,
             #[cfg(test)]
             test_requests: None,
             tx: req_tx,
@@ -522,17 +447,17 @@ impl SourceWorker {
             res_tx: spawn_res_tx,
             rx: res_rx,
             resolves,
-            account_fallback,
+            age_restricted_songs,
             handle: Some(handle),
         })
     }
 
-    pub fn account_fallback(&self) -> bool {
-        self.account_fallback.load(Ordering::Relaxed)
+    pub fn age_restricted_songs(&self) -> bool {
+        self.age_restricted_songs.load(Ordering::Relaxed)
     }
 
-    pub fn set_account_fallback(&self, allowed: bool) {
-        self.account_fallback.store(allowed, Ordering::Relaxed);
+    pub fn set_age_restricted_songs(&self, allowed: bool) {
+        self.age_restricted_songs.store(allowed, Ordering::Relaxed);
     }
 
     pub fn send(&self, req: Request) -> Result<()> {
@@ -572,13 +497,9 @@ impl SourceWorker {
                 spawn_personal_home(self.res_tx.clone(), generation, self.account_generation.clone());
                 Ok(())
             }
-            Request::MusicSignIn { recover } => {
+            Request::MusicSignIn => {
                 self.invalidate_account();
-                spawn_music_sign_in(self.res_tx.clone(), recover, self.account_generation.clone());
-                Ok(())
-            }
-            Request::RenewMusicSession => {
-                spawn_session_renewal(self.res_tx.clone(), self.account_generation.clone());
+                spawn_music_sign_in(self.res_tx.clone(), self.account_generation.clone());
                 Ok(())
             }
             Request::Watch { .. }
@@ -658,8 +579,7 @@ fn name(req: &Request) -> &'static str {
         Request::Cover { .. } => "Cover",
         Request::Art { .. } => "Art",
         Request::PersonalHome { .. } => "PersonalHome",
-        Request::MusicSignIn { .. } => "MusicSignIn",
-        Request::RenewMusicSession => "RenewMusicSession",
+        Request::MusicSignIn => "MusicSignIn",
         Request::RetryReports => "RetryReports",
         Request::ClearReports => "ClearReports",
         Request::OpenBrowse { .. } => "OpenBrowse",
@@ -704,169 +624,62 @@ impl Drop for SourceWorker {
 /// resolve costs seconds, so a user who presses Enter four times would
 /// otherwise wait out all four before hearing the fourth. Only the last of a
 /// run is worth doing.
-fn run(
-    yt: YouTube,
-    rx: Receiver<Request>,
-    tx: Sender<Response>,
-    asked: &AtomicU64,
-    complete_tx: Sender<CompletionRequest>,
-    account_fallback: Arc<AtomicBool>,
-) {
+fn run(rx: Receiver<Request>, tx: Sender<Response>, asked: &AtomicU64, prepare: Sender<String>, account: &AtomicBool) {
     // Owned outright by this thread, so its bounded cache and pooled playback
     // client need no locks. Search keeps the older shared client below because
     // it also serves the home and queue parsers.
     // Search does not depend on the playback resolver. Keep servicing it when
     // resolver setup fails, and report that failure only to playback requests.
-    let resolver = Resolver::new(yt.bin())
-        .map(|mut resolver| {
-            resolver.set_account_fallback(account_fallback);
-            resolver
-        })
-        .map_err(|error| error.to_string());
-    run_source_loop(yt, rx, tx, asked, resolver, Some(&complete_tx));
+    let resolver = Resolver::new().map_err(|error| error.to_string());
+    run_source_loop(rx, tx, asked, resolver, Some(&prepare), account);
 }
 
-/// Verifies the whole-file replacement without delaying native playback or a
-/// newer play request. Work remains serial so rapid skipping never starts a
-/// pile of yt-dlp processes.
-fn run_completions(
-    yt: YouTube,
-    rx: Receiver<CompletionRequest>,
-    tx: Sender<Response>,
-    prepared: Sender<Request>,
-    account_fallback: Arc<AtomicBool>,
-) {
-    let Ok(mut resolver) = Resolver::new(yt.bin()) else {
-        return;
-    };
-    let no_account = Arc::<AtomicBool>::default();
-    resolver.set_js_runtime(yt.js_runtime().map(str::to_string));
-    resolver.set_pot_provider(
-        yt.pot_plugin_dir().map(str::to_string),
-        yt.pot_server_home().map(str::to_string),
-    );
-    let waiting = std::cell::RefCell::new(Waiting::default());
-    loop {
-        // Only the newest queued track can still benefit from expensive work.
-        while let Ok(newer) = rx.try_recv() {
-            waiting.borrow_mut().add(newer);
-        }
-        let next = waiting.borrow_mut().take();
-        let Some(mut request) = next else {
-            let Ok(newer) = rx.recv() else { break };
-            waiting.borrow_mut().add(newer);
-            continue;
-        };
-        // A song that may never play is not worth using the account for.
-        resolver.set_account_fallback(
-            if request.upcoming { no_account.clone() } else { account_fallback.clone() },
-        );
-        let session = playback_session();
-        resolver.set_session(session.clone());
+/// Looks up the next song beside the source thread, so that a song chosen in
+/// the meantime does not wait behind it.
+fn run_preparation(rx: Receiver<String>, prepared: Sender<Request>) {
+    let Ok(mut resolver) = Resolver::new() else { return };
+    resolver.warm_up();
+    let mut next = None;
+    while let Some(id) = next.take().or_else(|| rx.recv().ok()) {
         let started = Instant::now();
-        let superseded = || {
-            loop {
-                match rx.try_recv() {
-                    Ok(next) => waiting.borrow_mut().add(next),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return true,
-                }
+        let newer = std::cell::RefCell::new(None);
+        // A changed queue has another next song. Only the newest one matters.
+        let replaced = || {
+            if let Some(id) = rx.try_iter().last() {
+                *newer.borrow_mut() = Some(id);
             }
-            waiting.borrow().supersedes(&request)
+            newer.borrow().as_ref().is_some_and(|newer| *newer != id)
         };
-        // A recovery must invalidate even a recently cached replacement: that
-        // replacement can itself be the URL which just stopped decoding.
-        let stream = resolver
-            .resolve_cancellable(ResolveRequest {
-                video_id: &request.id,
-                bypass_cache: request.bypass_cache,
-            }, &superseded)
-            .map_err(|error| error.to_string());
-        if superseded() {
-            waiting.borrow_mut().put_back(request);
+        let stream = resolver.resolve_cancellable(ResolveRequest::new(&id), &replaced);
+        if replaced() {
+            next = newer.into_inner();
             continue;
-        }
-        // The first 403 often arrives while this same song is already
-        // obtaining a complete URL. Answer both with one fresh result.
-        // A cached or failed replacement must still be retried. An upcoming
-        // song can also have started playing meanwhile, and any good result
-        // will do for that.
-        let newer = waiting.borrow_mut().play.take();
-        if let Some(newer) = newer {
-            if stream.as_ref().is_ok_and(|s| !newer.bypass_cache || s.source != mtui_resolver::ResolveSource::Cache)
-                && session == playback_session()
-            {
-                request = newer;
-            } else {
-                waiting.borrow_mut().play = Some(newer);
-                continue;
-            }
         }
         let elapsed = started.elapsed().as_millis();
-        if request.upcoming {
-            // A failure is not reported: the song is tried again when it plays.
-            match stream {
-                Ok(stream) => {
-                    crate::runtime::diagnostics::info(
-                        "source",
-                        &format!("next song prepared in {elapsed} ms via {:?}", stream.source),
-                    );
-                    if prepared.send(Request::Prepared { id: request.id, stream, session }).is_err() {
-                        break;
-                    }
+        match stream {
+            Ok(stream) => {
+                crate::runtime::diagnostics::info("source", &format!("next song prepared in {elapsed} ms"));
+                if prepared.send(Request::Prepared { id, stream }).is_err() {
+                    break;
                 }
-                Err(_) => crate::runtime::diagnostics::warn(
-                    "source",
-                    &format!("next song could not be prepared after {elapsed} ms"),
-                ),
             }
-            continue;
-        }
-        match &stream {
-            Ok(stream) => crate::runtime::diagnostics::info(
-                "source",
-                &format!(
-                    "complete replacement resolved in {elapsed} ms via {:?}, itag {:?}",
-                    stream.source, stream.format.itag
-                ),
-            ),
+            // Not reported: the song is tried again when it plays.
             Err(_) => crate::runtime::diagnostics::warn(
                 "source",
-                &format!("complete replacement failed after {elapsed} ms"),
+                &format!("next song could not be prepared after {elapsed} ms"),
             ),
-        }
-        let response = match request.title {
-            Some(title) => Response::Resolved {
-                id: request.id,
-                title,
-                stream,
-            },
-            None => Response::Replacement {
-                id: request.id,
-                stream,
-            },
-        };
-        if tx.send(response).is_err() {
-            break;
         }
     }
 }
 
 fn run_source_loop(
-    yt: YouTube,
     rx: Receiver<Request>,
     tx: Sender<Response>,
     asked: &AtomicU64,
     mut resolver: std::result::Result<Resolver, String>,
-    complete_tx: Option<&Sender<CompletionRequest>>,
+    prepare: Option<&Sender<String>>,
+    account: &AtomicBool,
 ) {
-    if let Ok(active) = resolver.as_mut() {
-        active.set_js_runtime(yt.js_runtime().map(str::to_string));
-        active.set_pot_provider(
-            yt.pot_plugin_dir().map(str::to_string),
-            yt.pot_server_home().map(str::to_string),
-        );
-    }
     // Resolves taken off the queue. Behind `asked` exactly when the queue holds
     // one the user asked for more recently than the one in hand.
     let mut taken = 0u64;
@@ -880,7 +693,7 @@ fn run_source_loop(
             } => {
                 taken += 1;
                 // A newer play is already queued behind this one, so nobody is
-                // waiting on it any more. Spending seconds of yt-dlp on it
+                // waiting on it any more. Spending time looking it up
                 // would only push the track the user is actually waiting for
                 // that much further out. Answered with silence rather than a
                 // failure: the request that superseded it is the one that owes
@@ -889,87 +702,22 @@ fn run_source_loop(
                     continue;
                 }
                 let started = Instant::now();
+                let cancelled = || taken != asked.load(Ordering::SeqCst);
                 let stream = match resolver.as_mut() {
                     Ok(active) => {
-                        active.set_session(playback_session());
-                        if !bypass_cache {
-                            let cancelled = || taken != asked.load(Ordering::SeqCst);
-                            let startup = active.resolve_fast_cancellable(ResolveRequest::new(&id), &cancelled);
-                            if cancelled() { continue; }
-                            match startup {
-                                Ok(stream) => {
-                                    let elapsed = started.elapsed().as_millis();
-                                    crate::runtime::diagnostics::info(
-                                        "source",
-                                        &format!(
-                                            "fast stream resolved in {elapsed} ms via {:?}, itag {:?}",
-                                            stream.source, stream.format.itag
-                                        ),
-                                    );
-                                    let needs_replacement =
-                                        stream.source != mtui_resolver::ResolveSource::Cache;
-                                    let response = Response::Resolved {
-                                        id: id.clone(),
-                                        title,
-                                        stream: Ok(stream),
-                                    };
-                                    if tx.send(response).is_err() {
-                                        break;
-                                    }
-                                    if needs_replacement {
-                                        let _ = complete_tx.and_then(|tx| {
-                                            tx.send(CompletionRequest {
-                                                id,
-                                                title: None,
-                                                bypass_cache: false,
-                                                upcoming: false,
-                                            })
-                                            .ok()
-                                        });
-                                    }
-                                    continue;
-                                }
-                                Err(error) => {
-                                    if complete_tx.is_some_and(|tx| {
-                                        tx.send(CompletionRequest {
-                                            id: id.clone(),
-                                            title: Some(title.clone()),
-                                            bypass_cache: false,
-                                            upcoming: false,
-                                        })
-                                        .is_ok()
-                                    }) {
-                                        continue;
-                                    }
-                                    crate::runtime::diagnostics::warn(
-                                        "source",
-                                        &format!(
-                                            "fast resolution failed, using local fallback: {error}"
-                                        ),
-                                    );
-                                    active.resolve(ResolveRequest::new(&id))
-                                }
+                        let request = ResolveRequest { video_id: &id, bypass_cache };
+                        active.resolve_cancellable(request, &cancelled).or_else(|error| {
+                            match may_use_account(&error, account) {
+                                true => as_account(active, request, &cancelled),
+                                false => Err(error.to_string()),
                             }
-                        } else if complete_tx.is_some_and(|tx| {
-                            tx.send(CompletionRequest {
-                                id: id.clone(),
-                                title: Some(title.clone()),
-                                bypass_cache: true,
-                                upcoming: false,
-                            })
-                            .is_ok()
-                        }) {
-                            continue;
-                        } else {
-                            active.resolve(ResolveRequest {
-                                video_id: &id,
-                                bypass_cache,
-                            })
-                        }
-                        .map_err(|error| error.to_string())
+                        })
                     }
-                    Err(error) => Err(error.to_string()),
+                    Err(error) => Err(error.clone()),
                 };
+                if cancelled() {
+                    continue;
+                }
                 let elapsed = started.elapsed().as_millis();
                 match &stream {
                     Ok(stream) => crate::runtime::diagnostics::info(
@@ -987,24 +735,20 @@ fn run_source_loop(
                 Response::Resolved { id, title, stream }
             }
             Request::PrepareNext { id } => {
-                if let Ok(active) = resolver.as_mut() {
-                    active.set_session(playback_session());
-                    if !active.is_cached(&id)
-                        && let Some(tx) = complete_tx
-                    {
-                        let _ = tx.send(CompletionRequest {
-                            id, title: None, bypass_cache: false, upcoming: true,
-                        });
+                match (resolver.as_mut().ok().and_then(|active| active.cached(&id)), prepare) {
+                    (Some(stream), _) => Response::Prepared { id, stream },
+                    (None, Some(prepare)) => {
+                        let _ = prepare.send(id);
+                        continue;
                     }
+                    (None, None) => continue,
                 }
-                continue;
             }
-            Request::Prepared { id, stream, session } => {
+            Request::Prepared { id, stream } => {
                 if let Ok(active) = resolver.as_mut() {
-                    active.set_session(playback_session());
-                    active.insert_verified(&id, stream, session.as_ref());
+                    active.insert(&id, stream.clone());
                 }
-                continue;
+                Response::Prepared { id, stream }
             }
             Request::Shutdown => break,
             // Routed to the cover, library, page or sign-in threads by `send`.
@@ -1027,13 +771,35 @@ fn run_source_loop(
     }
 }
 
-/// The account session available to playback right now. Read immediately before
-/// resolving so Music sign-in, manual cookie change, or stale-session removal
-/// takes effect without copying the session into worker requests.
-fn playback_session() -> Option<PlaybackSession> {
-    Cookies::available().ok().flatten().map(|cookies| {
-        PlaybackSession::new(cookies.header().to_string(), cookies.sapisid().to_string())
-    })
+/// Whether to ask again with the account: only for a song that YouTube gives to
+/// nobody else, and only if the user chose that. A song prepared ahead of time
+/// or downloaded never gets here.
+fn may_use_account(error: &ResolveError, allowed: &AtomicBool) -> bool {
+    error.is_age_limit() && allowed.load(Ordering::Relaxed)
+}
+
+fn as_account(
+    resolver: &mut Resolver,
+    request: ResolveRequest<'_>,
+    cancelled: &dyn Fn() -> bool,
+) -> std::result::Result<StreamUrl, String> {
+    let cookies = Cookies::available().map_err(|error| format!("{error:#}"))?.ok_or(AGE_NEEDS_ACCOUNT)?;
+    let script = crate::runtime::config::dir().map_err(|error| format!("{error:#}"))?.join("player-script.js");
+    crate::runtime::diagnostics::info("source", "age-restricted song asked for with the account");
+    let mut ask = |cookies: &Cookies| {
+        let account = Account { cookies: cookies.header(), sapisid: cookies.sapisid(), script: &script };
+        resolver.resolve_as(&account, request, cancelled)
+    };
+    let mut answer = ask(&cookies);
+    if answer.as_ref().is_err_and(ResolveError::is_signed_out) {
+        let renewed = crate::session::rejected(&cookies).ok_or(AGE_NEEDS_ACCOUNT)?;
+        answer = ask(&renewed);
+        if answer.as_ref().is_err_and(ResolveError::is_signed_out) {
+            crate::session::authentication_failed(&renewed);
+            return Err(AGE_NEEDS_ACCOUNT.to_string());
+        }
+    }
+    answer.map_err(|error| error.to_string())
 }
 
 fn spawn_personal_home(tx: Sender<Response>, generation: u64, session: Arc<AtomicU64>) {
@@ -1078,13 +844,13 @@ fn spawn_personal_home(tx: Sender<Response>, generation: u64, session: Arc<Atomi
     }
 }
 
-fn spawn_music_sign_in(tx: Sender<Response>, recover: bool, generation: Arc<AtomicU64>) {
+fn spawn_music_sign_in(tx: Sender<Response>, generation: Arc<AtomicU64>) {
     let expected = generation.load(Ordering::SeqCst);
     let report = tx.clone();
     if thread::Builder::new()
         .name("mtui-music-signin".to_string())
         .spawn(move || {
-            let response = match crate::session::sign_in(recover, &generation, expected) {
+            let response = match crate::session::sign_in(&generation, expected) {
                 Ok(browser) => Response::CookiesImported { generation: expected, browser },
                 Err(err) => Response::MusicSignInFailed { generation: expected, message: format!("{err:#}") },
             };
@@ -1094,20 +860,6 @@ fn spawn_music_sign_in(tx: Sender<Response>, recover: bool, generation: Arc<Atom
     {
         let _ = report.send(Response::MusicSignInFailed {
             generation: expected, message: "could not start the YouTube Music sign-in window".to_string(),
-        });
-    }
-}
-
-fn spawn_session_renewal(tx: Sender<Response>, generation: Arc<AtomicU64>) {
-    let expected = generation.load(Ordering::SeqCst);
-    let report = tx.clone();
-    if thread::Builder::new().name("mtui-session-renewal".into()).spawn(move || {
-        let result = crate::session::renew(&generation, expected)
-            .map_err(|error| crate::session::classify_renewal_failure(format!("{error:#}")));
-        let _ = tx.send(Response::SessionRenewed { generation: expected, result });
-    }).is_err() {
-        let _ = report.send(Response::SessionRenewed {
-            generation: expected, result: Err(crate::session::RenewalFailure::Temporary("could not start automatic session renewal".into())),
         });
     }
 }
@@ -1500,72 +1252,18 @@ mod tests {
     }
 
     #[test]
-    fn only_recovery_of_the_same_native_start_can_share_verification() {
-        let check = CompletionRequest { id: "a".into(), title: None, bypass_cache: false, upcoming: false };
-        let mut newer = CompletionRequest { id: "a".into(), title: Some("A".into()), bypass_cache: true, upcoming: false };
-        assert!(check.can_share(&newer));
-        assert!(!newer.can_share(&newer));
-        newer.bypass_cache = false;
-        assert!(!check.can_share(&newer));
-        newer.bypass_cache = true;
-        newer.id = "b".into();
-        assert!(!check.can_share(&newer));
-    }
-
-    fn completion(id: &str, bypass_cache: bool, upcoming: bool) -> CompletionRequest {
-        CompletionRequest { id: id.into(), title: None, bypass_cache, upcoming }
-    }
-
-    fn waiting(requests: Vec<CompletionRequest>) -> Waiting {
-        let mut waiting = Waiting::default();
-        requests.into_iter().for_each(|request| waiting.add(request));
-        waiting
-    }
-
-    #[test]
-    fn preparing_the_next_song_never_delays_the_one_playing() {
-        let (current, next) = (|| completion("a", false, false), || completion("b", false, true));
-        // Queued behind the current song's own verification, without stopping it.
-        let mut queue = waiting(vec![current(), next()]);
-        assert!(!waiting(vec![next()]).supersedes(&current()));
-        assert_eq!(queue.take().unwrap().id, "a");
-        assert_eq!(queue.take().unwrap().id, "b");
-
-        // A recovery interrupts it and it resumes afterwards.
-        let mut queue = waiting(vec![completion("a", true, false)]);
-        assert!(queue.supersedes(&next()));
-        queue.put_back(next());
-        assert_eq!(queue.take().unwrap().id, "a");
-        assert_eq!(queue.take().unwrap().id, "b");
-
-        // Choosing another song drops it, queued or running.
-        let mut queue = waiting(vec![next(), completion("c", false, false)]);
-        assert!(queue.supersedes(&next()));
-        queue.put_back(next());
-        assert_eq!(queue.take().unwrap().id, "c");
-        assert!(queue.take().is_none());
-
-        // Playing the prepared song keeps the work; a changed queue replaces it.
-        assert!(!waiting(vec![completion("b", false, false)]).supersedes(&next()));
-        assert!(!waiting(vec![next()]).supersedes(&next()));
-        assert!(waiting(vec![completion("d", false, true)]).supersedes(&next()));
-    }
-
-    #[test]
-    fn a_prepared_song_starts_from_the_cache_unless_the_account_changed() {
-        let stream = || StreamUrl {
-            url: "https://example.com/b.m4a".into(), expires_at: None, content_length: None,
-            format: mtui_resolver::AudioFormat { itag: Some(140) },
-            source: mtui_resolver::ResolveSource::YtDlp,
+    fn a_prepared_song_starts_from_the_cache() {
+        let stream = StreamUrl {
+            url: "https://example.com/b.m3u8".into(), expires_at: None, content_length: None,
+            format: mtui_resolver::AudioFormat { itag: Some(234) },
+            source: mtui_resolver::ResolveSource::Hls,
         };
         let (request_tx, request_rx) = channel();
         let (response_tx, response_rx) = channel();
-        let (complete_tx, complete_rx) = channel();
-        let other = Some(PlaybackSession::new("SAPISID=someone-else", "someone-else"));
+        let (prepare_tx, prepare_rx) = channel();
         for request in [
-            Request::Prepared { id: "a".into(), stream: stream(), session: other },
             Request::PrepareNext { id: "a".into() },
-            Request::Prepared { id: "b".into(), stream: stream(), session: playback_session() },
+            Request::Prepared { id: "b".into(), stream },
             Request::PrepareNext { id: "b".into() },
             Request::Resolve { id: "b".into(), title: "B".into(), bypass_cache: false },
             Request::Shutdown,
@@ -1573,25 +1271,25 @@ mod tests {
             request_tx.send(request).unwrap();
         }
         run_source_loop(
-            YouTube::default(), request_rx, response_tx, &AtomicU64::new(1),
-            Ok(Resolver::new("yt-dlp").unwrap()), Some(&complete_tx),
+            request_rx, response_tx, &AtomicU64::new(1), Resolver::new().map_err(|e| e.to_string()), Some(&prepare_tx), &AtomicBool::new(true),
         );
+        // Told once when it is found, and again for a song found earlier.
+        for _ in 0..2 {
+            assert!(matches!(response_rx.recv().unwrap(), Response::Prepared { id, .. } if id == "b"));
+        }
         assert!(matches!(response_rx.recv().unwrap(), Response::Resolved { id, stream: Ok(stream), .. }
             if id == "b" && stream.source == mtui_resolver::ResolveSource::Cache));
         assert!(response_rx.try_recv().is_err());
-        // Only the song from the other account still needs work.
-        let wanted: Vec<_> = complete_rx.try_iter().map(|r: CompletionRequest| (r.id, r.upcoming)).collect();
-        assert_eq!(wanted, [("a".to_string(), true)]);
+        // The song that is already prepared needs no more work.
+        assert_eq!(prepare_rx.try_iter().collect::<Vec<_>>(), ["a"]);
     }
 
     // Point the configuration folder at an empty one to run this signed out.
     #[test]
-    #[ignore = "hits YouTube and requires MTUI_YT_DLP"]
+    #[ignore = "hits YouTube"]
     fn live_prepared_songs_start_at_once_and_home_is_saved() {
         use std::time::Duration;
-        let yt = YouTube::new(std::env::var("MTUI_YT_DLP").unwrap())
-            .with_js_runtime(std::env::var("MTUI_JS_RUNTIME").ok());
-        let worker = SourceWorker::spawn(yt).unwrap();
+        let worker = SourceWorker::spawn().unwrap();
         let answer = |limit: u64, wanted: &dyn Fn(&Response) -> bool| {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(limit) {
@@ -1612,14 +1310,24 @@ mod tests {
         worker.send(Request::PrepareNext { id: "aqz-KE-bpKQ".into() }).unwrap();
         worker.send(Request::PersonalHome { generation: 1 }).unwrap();
         println!("home after {:?}", answer(20, &|r| matches!(r, Response::Home { .. })).unwrap().0);
-        // Long enough for the first song's replacement and then the next song.
-        let _ = answer(35, &|_| false);
+        let _ = answer(5, &|_| false);
         let prepared = resolve("aqz-KE-bpKQ");
         println!("prepared: {prepared:?}");
         assert_eq!(prepared.1, mtui_resolver::ResolveSource::Cache);
         let started = Instant::now();
         let shelves = saved_home::load().expect("the feed should have been saved");
         println!("saved home: {} shelves read in {:?}", shelves.len(), started.elapsed());
+    }
+
+    #[test]
+    fn the_account_is_only_used_for_age_restricted_songs_and_only_if_allowed() {
+        let age = ResolveError::from_message("Sign in to confirm your age");
+        assert!(may_use_account(&age, &AtomicBool::new(true)));
+        assert!(!may_use_account(&age, &AtomicBool::new(false)));
+        for other in ["Sign in to confirm you\u{2019}re not a bot", "Video unavailable", "Private video", "HTTP 403", "timed out",
+            "This video is only available to Music Premium members"] {
+            assert!(!may_use_account(&ResolveError::from_message(other), &AtomicBool::new(true)), "{other}");
+        }
     }
 
     #[test]
@@ -1636,12 +1344,12 @@ mod tests {
         request_tx.send(Request::Shutdown).unwrap();
 
         run_source_loop(
-            YouTube::default(),
             request_rx,
             response_tx,
             &AtomicU64::new(1),
             Err("resolver unavailable".to_string()),
             None,
+            &AtomicBool::new(true),
         );
 
         let response = response_rx.recv().unwrap();

@@ -31,8 +31,8 @@ pub(crate) fn expected_bytes(track: &Track, format: Format) -> u64 {
         // Usually 128 kbps.
         Format::M4a => 17_000,
         Format::Mp3 => 40_000,
-        // FFmpeg writes decoded AAC as 24-bit FLAC.
-        Format::Flac => 220_000,
+        // Close to the 176 of the samples themselves, for a loud song.
+        Format::Flac => 140_000,
     };
     track.duration.map_or(TYPICAL_SECONDS, |d| d.as_secs()) * per_second + EXTRAS
 }

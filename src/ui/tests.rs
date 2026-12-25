@@ -719,7 +719,6 @@ fn preview_sign_in() {
             24,
             SignIn::Music {
                 started: Instant::now(),
-                recovering: false,
             },
         ),
     ];
@@ -1533,6 +1532,8 @@ fn a_track_of_unknown_length_gets_a_clock_and_no_bar() {
     let line = progress_line(&snap, None, 40, Color::Cyan);
     assert_eq!(line.spans.len(), 1);
     assert_eq!(line.spans[0].content.trim(), "1:05");
+    let live = Snapshot { live: true, ..snap };
+    assert_eq!(progress_line(&live, None, 40, Color::Cyan).spans[0].content.trim(), "LIVE · 1:05");
 }
 
 #[test]
@@ -3233,7 +3234,6 @@ fn the_panel_keeps_one_title_across_every_phase() {
         },
         SignIn::Music {
             started: Instant::now(),
-            recovering: false,
         },
     ] {
         let rows = drawn(70, 24, &phase).join("\n");
@@ -3253,18 +3253,6 @@ fn a_failed_sign_in_states_the_reason_and_offers_the_retry() {
     assert!(rows.contains("M retry sign-in"), "{rows}");
 }
 
-#[test]
-fn recovery_does_not_claim_a_sign_in_window_is_already_open() {
-    let phase = SignIn::Music {
-        started: Instant::now(),
-        recovering: true,
-    };
-    let rows = drawn(70, 24, &phase).join("\n");
-    assert!(rows.contains("Renewing your saved"), "{rows}");
-    assert!(rows.contains("opens only if needed"), "{rows}");
-    assert!(!rows.contains("Complete sign-in"), "{rows}");
-}
-
 /// Every phase is sized to its own content and keeps its exit visible.
 #[test]
 fn no_phase_clips_the_key_that_dismisses_it() {
@@ -3274,11 +3262,22 @@ fn no_phase_clips_the_key_that_dismisses_it() {
         },
         SignIn::Music {
             started: Instant::now(),
-            recovering: false,
         },
     ] {
         let rows = drawn(70, 24, &phase).join("\n");
         assert!(rows.contains("Esc"), "{rows}");
+    }
+}
+
+#[test]
+fn the_sign_in_panel_never_cuts_its_text_off() {
+    for (width, height) in [(120, 30), (70, 24), (48, 20)] {
+        let rows = drawn(width, height, &SignIn::Music { started: Instant::now() });
+        let shown: String = rows.iter().filter_map(|row| Some(row.split_once('│')?.1.rsplit_once('│')?.0)).collect();
+        let words: Vec<_> = shown.split_whitespace().collect();
+        let shown = words.join(" ");
+        assert!(shown.contains("Complete sign-in in the YouTube Music window"), "{width}: {shown}");
+        assert!(shown.contains("never receives your password. Esc hides this panel."), "{width}: {shown}");
     }
 }
 

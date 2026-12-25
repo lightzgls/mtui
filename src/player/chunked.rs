@@ -4,8 +4,7 @@
 //! playback rate. Measured on itag 140: a flat ~32 KB/s from the first byte, so
 //! the ~45 KB the decoder needs before it can emit a sample takes ~1.4 s, and
 //! the ring buffer never builds much cushion. The *same* bytes requested as
-//! `Range` chunks arrive at ~6 MB/s -- two hundred times faster. yt-dlp does
-//! exactly this, and calls it `--http-chunk-size`.
+//! `Range` chunks arrive at ~6 MB/s -- two hundred times faster.
 //!
 //! So the body is never read as one long response. Each chunk is its own short
 //! request, which never lives long enough to be throttled, and they are issued
@@ -150,14 +149,6 @@ struct LinkState {
     cancelled: bool,
     seeking: bool,
     seek_timed_out: bool,
-    identity: Option<StreamIdentity>,
-}
-
-#[derive(Clone)]
-struct StreamIdentity { id: String, format: mtui_resolver::AudioFormat, url: String }
-
-impl fmt::Debug for StreamIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("StreamIdentity") }
 }
 
 #[derive(Clone)]
@@ -193,26 +184,6 @@ impl StreamLink {
 
     pub(super) fn played(&self) -> Duration {
         Duration::from_micros(self.1.load(Ordering::Relaxed))
-    }
-
-    pub(super) fn set_identity(&self, id: &str, format: mtui_resolver::AudioFormat, url: &str) {
-        if let Ok(mut state) = self.0.lock() {
-            state.identity = Some(StreamIdentity { id: id.into(), format, url: url.into() });
-        }
-    }
-
-    /// A seek can be waiting for bytes while the command worker is winding it.
-    /// Deliver compatible replacement URLs without waiting for that worker.
-    pub(super) fn replace_during_seek(&self, id: &str, format: mtui_resolver::AudioFormat, url: &str) {
-        let identity = self.0.lock().ok().and_then(|state| state.identity.clone());
-        let Some(identity) = identity.filter(|identity| identity.id == id) else { return; };
-        if super::same_representation(identity.format, format) && super::same_file(&identity.url, url) {
-            self.supply_url(url);
-        } else {
-            // Different media bytes require a new decoder. The queued
-            // replacement command will rebuild at the requested track time.
-            self.cancel();
-        }
     }
 
     pub(super) fn set_cancellation(&self, cancel: impl Fn() + Send + Sync + 'static) {
@@ -260,9 +231,16 @@ impl StreamLink {
         SeekGuard { link: self.clone(), timer }
     }
 
-    fn record(&self, fault: StreamFault) {
+    pub(super) fn record(&self, fault: StreamFault) {
         if let Ok(mut state) = self.0.lock() {
             state.fault.get_or_insert(fault);
+        }
+    }
+
+    /// The trouble is over, so it cannot explain how the stream ends later.
+    pub(super) fn forget_fault(&self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.fault = None;
         }
     }
 
@@ -348,7 +326,7 @@ impl StreamLink {
     /// Runs on the downloader task, so the wait is spent draining the ring
     /// buffer rather than blocking anything the user can hear -- there are
     /// about thirty seconds of cushion and this gives up after ten.
-    async fn refresh(&self, offset: u64) -> Option<reqwest::Url> {
+    pub(super) async fn refresh(&self, offset: u64) -> Option<reqwest::Url> {
         if self.cancelled() {
             return None;
         }
@@ -412,7 +390,7 @@ fn interrupted_body(error: &reqwest::Error) -> bool {
 /// Split out because it is the half worth testing: a `reqwest::Error` cannot be
 /// constructed to order, and the status is where the interesting distinction
 /// lives anyway.
-fn transient_status(status: StatusCode) -> bool {
+pub(super) fn transient_status(status: StatusCode) -> bool {
     status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT
 }
 
@@ -457,7 +435,7 @@ impl ChunkedClient {
 /// reads this buffer from the audio callback thread, so a socket that hangs
 /// does not degrade playback, it holds the thread playback comes out of. The
 /// inactivity deadline lets the client retry when the connection stalls.
-fn build_client() -> reqwest::Client {
+pub(super) fn build_client() -> reqwest::Client {
     reqwest::Client::builder()
         .pool_max_idle_per_host(2)
         .pool_idle_timeout(Duration::from_secs(30))
@@ -931,23 +909,6 @@ fn parse_total(headers: &HeaderMap) -> Option<u64> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn compatible_seek_replacements_are_delivered_without_the_command_worker() {
-        let link = StreamLink::default();
-        let format = mtui_resolver::AudioFormat { itag: Some(140) };
-        let old = "https://old.test/audio?clen=1234&lmt=5678";
-        let fresh = "https://fresh.test/audio?clen=1234&lmt=5678";
-        link.set_identity("song", format, old);
-        link.replace_during_seek("another-song", format, fresh);
-        assert!(link.take_url().is_none());
-        assert!(!link.cancelled());
-        link.replace_during_seek("song", format, fresh);
-        assert_eq!(link.take_url().unwrap().as_str(), fresh);
-        assert!(!link.cancelled());
-        link.replace_during_seek("song", mtui_resolver::AudioFormat { itag: Some(141) }, fresh);
-        assert!(link.cancelled(), "different media bytes must interrupt the old preparation");
-    }
-
     fn headers_with(value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_RANGE, value.parse().expect("valid header value"));
@@ -1208,44 +1169,5 @@ mod tests {
             assert!(checked_range(&headers_with(header), 3, 5).is_err());
         }
         assert_eq!(checked_range(&headers_with("bytes 3-5/6"), 3, 5).unwrap(), 3);
-    }
-}
-
-#[cfg(test)]
-mod probe {
-    use super::*;
-
-    /// Prints the response headers googlevideo answers a range request with.
-    ///
-    /// `cargo test --release probe_range_headers -- --ignored --nocapture`
-    #[test]
-    #[ignore = "hits the network"]
-    fn probe_range_headers() {
-        let url = std::env::var("MTUI_STREAM_URL").unwrap_or_else(|_| {
-            let yt = crate::source::youtube::YouTube::default();
-            crate::source::resolve_stream(&yt, "dQw4w9WgXcQ")
-                .expect("resolve failed")
-                .url
-        });
-
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-
-        rt.block_on(async {
-            let client = reqwest::Client::new();
-            for (label, range) in [("ranged", Some("bytes=0-262143")), ("plain", None)] {
-                let mut req = client.get(&url);
-                if let Some(r) = range {
-                    req = req.header(RANGE, r);
-                }
-                let resp = req.send().await.expect("request failed");
-                println!("--- {label}: HTTP {}", resp.status());
-                for (k, v) in resp.headers() {
-                    println!("    {k}: {}", v.to_str().unwrap_or("<binary>"));
-                }
-            }
-        });
     }
 }

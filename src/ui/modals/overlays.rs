@@ -70,38 +70,30 @@ pub(in crate::ui) fn render_message(frame: &mut Frame, body: &str) {
 pub(in crate::ui) fn render_sign_in(frame: &mut Frame, phase: &SignIn) {
     match phase {
         SignIn::Failed { reason } => render_sign_in_failed(frame, reason),
-        SignIn::Music {
-            started,
-            recovering,
-        } => render_music_sign_in(frame, started.elapsed(), *recovering),
+        SignIn::Music { started } => render_music_sign_in(frame, started.elapsed()),
     }
 }
 
-pub(in crate::ui) fn render_music_sign_in(frame: &mut Frame, elapsed: Duration, recovering: bool) {
-    let inner = sign_in_panel(frame, SIGN_IN_MIN_WIDTH, 8, Color::Cyan);
-    let (action, waiting, privacy) = if recovering {
-        (
-            "  Renewing your saved YouTube Music session.",
-            "  Checking the saved browser session",
-            "  Esc hides this. Sign-in opens only if needed.",
-        )
-    } else {
-        (
-            "  Complete sign-in in the YouTube Music window.",
-            "  Waiting for a Music session",
-            "  MTUI never receives your password. Esc hides this panel.",
-        )
-    };
-    let lines = vec![
+pub(in crate::ui) fn render_music_sign_in(frame: &mut Frame, elapsed: Duration) {
+    let width = SIGN_IN_MAX_WIDTH.min(frame.area().width);
+    let room = width.saturating_sub(4) as usize;
+    let privacy = wrap("MTUI never receives your password. Esc hides this panel.", room);
+    let inner = sign_in_panel(frame, width, privacy.len() as u16 + 7, Color::Cyan);
+    let mut lines = vec![
         Line::from(""),
-        Line::from(Span::styled(action, Style::default().fg(Color::White))),
         Line::from(Span::styled(
-            format!("  {}{}", symbols().nerd_label(Icon::Loading, waiting.trim_start()), ellipsis(elapsed)),
+            "  Complete sign-in in the YouTube Music window.",
+            Style::default().fg(Color::White),
+        )),
+        Line::from(Span::styled(
+            format!("  {}{}", symbols().nerd_label(Icon::Loading, "Waiting for a Music session"), ellipsis(elapsed)),
             Style::default().fg(Color::Yellow),
         )),
         Line::from(""),
-        Line::from(Span::styled(privacy, Style::default().fg(Color::DarkGray))),
     ];
+    lines.extend(privacy.into_iter().map(|line| {
+        Line::from(Span::styled(format!("  {line}"), Style::default().fg(Color::DarkGray)))
+    }));
     frame.render_widget(Paragraph::new(lines), inner);
 }
 

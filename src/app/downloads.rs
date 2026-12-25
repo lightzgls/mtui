@@ -1,4 +1,3 @@
-mod converter;
 mod pacing;
 mod saved_queue;
 
@@ -126,7 +125,6 @@ pub(super) struct Downloads {
     store: saved_queue::Store,
     pacing: pacing::Pacing,
     budget: pacing::Budget,
-    converter: converter::Converter,
     /// Songs to download at once, as set by the user.
     pub(super) parallel: u8,
     /// Last progress steps drawn, so only a visible change asks for a redraw.
@@ -166,7 +164,6 @@ impl Downloads {
     /// Changes whenever the header or panel would look different.
     fn paint_step(&self) -> u64 {
         let wait = self.retry_in().map_or(0, |wait| wait.as_secs().div_ceil(60) + 1);
-        let wait = wait * 211 + self.converter.paint_step();
         self.active.iter().fold(wait, |step, transfer| {
             step * 211 + transfer.progress.fraction().map_or(0, |f| (f * 200.0) as u64 + 1)
         })
@@ -367,9 +364,7 @@ impl App {
 
     /// Label for what [`Self::toggle_download_pause`] would do.
     pub(super) fn download_pause_label(&self) -> &'static str {
-        if self.downloads.paused && self.downloads.converter.wanted() {
-            "Install FFmpeg and resume"
-        } else if self.downloads.paused {
+        if self.downloads.paused {
             "Resume downloads"
         } else if self.downloads.retry_in().is_some() {
             "Try downloading now"
@@ -452,7 +447,6 @@ impl App {
     pub(super) fn stop_downloads(&mut self) {
         let d = &mut self.downloads;
         d.expanding = None;
-        d.converter.cancel();
         d.jobs.truncate(d.active.len());
         d.store.stale = true;
         self.status = if !d.active.is_empty() {
@@ -466,11 +460,10 @@ impl App {
 
     /// Queues real videos, for tests that are asked to use the network.
     #[cfg(test)]
-    pub(crate) fn queue_real_downloads(&mut self, yt: crate::source::youtube::YouTube, ids: &[&str]) {
-        self.source.downloader = yt;
+    pub(crate) fn queue_real_downloads(&mut self, ids: &[&str], format: Format) {
         let first = self.results[0].clone();
         let tracks = ids.iter().map(|id| Track { id: (*id).into(), title: String::new(), duration: None, ..first.clone() });
-        self.enqueue_tracks(tracks.collect(), Format::M4a);
+        self.enqueue_tracks(tracks.collect(), format);
     }
 
     #[cfg(test)]
@@ -490,25 +483,17 @@ impl App {
         // Before cancelling, so the interrupted song is kept for next time.
         self.save_downloads(true);
         self.downloads.cancel_transfers();
-        let install = self.downloads.converter.cancel();
         let deadline = Instant::now() + Duration::from_secs(2);
-        let wait = |ended: &dyn Fn() -> bool| {
-            while !ended() && Instant::now() < deadline {
+        for transfer in self.downloads.active.drain(..) {
+            while !transfer.job.is_finished() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
-        };
-        for transfer in self.downloads.active.drain(..) {
-            wait(&|| transfer.job.is_finished());
-        }
-        if let Some(job) = install {
-            wait(&|| job.is_finished());
         }
     }
 
     pub(super) fn cancel_downloads(&mut self) {
         let d = &mut self.downloads;
         d.expanding = None;
-        d.converter.cancel();
         d.jobs.truncate(d.active.len());
         d.store.stale = true;
         self.status = "Cancelled pending downloads".into();
@@ -658,9 +643,6 @@ impl App {
     }
 
     pub(super) fn start_download(&mut self, format: Format) {
-        if self.offer_converter(format) {
-            return;
-        }
         if let Some(mut list) = self.downloads.collection.take() {
             if let Some(endpoint) = list.more {
                 self.status = "Reading all playlist pages…".into();
@@ -724,8 +706,6 @@ impl App {
                 " · Paused, resume from Menu"
             } else if d.retry_in().is_some() {
                 " · Waiting for YouTube"
-            } else if d.converter.installing() {
-                " · Installing FFmpeg"
             } else {
                 ""
             };
@@ -964,10 +944,6 @@ impl App {
             }
             return true;
         }
-        if let Some(status) = d.poll_converter() {
-            self.status = status;
-            changed = true;
-        }
         changed |= d.tick_pacing();
         let step = d.paint_step();
         if step != d.painted {
@@ -988,19 +964,10 @@ impl App {
             let Some((track, format)) = d.jobs.get(d.active.len()).cloned() else {
                 break;
             };
-            if d.converter.holds(format) {
-                if !d.converter.installing() {
-                    d.want_converter();
-                    self.status = "MP3 and FLAC need FFmpeg · See Downloads in Menu".into();
-                    changed = true;
-                }
-                break;
-            }
             // Progress lives in the header badge and the Downloads panel.
             self.status.clear();
-            let yt = self.source.downloader.clone();
             d.budget.spend();
-            d.start(move |progress| local::download(&yt, track, format, progress));
+            d.start(move |progress| local::download(track, format, progress));
             changed = true;
         }
         changed
@@ -1123,7 +1090,7 @@ mod tests {
         app.downloads.jobs.iter().map(|(t, _)| t.id.clone()).collect()
     }
 
-    /// A transfer that ends only when asked to, like a killed yt-dlp.
+    /// A transfer that ends only when asked to, like a real one.
     fn run_until_cancelled(app: &mut App) {
         app.downloads.start(|progress| {
             while !progress.cancelled() {

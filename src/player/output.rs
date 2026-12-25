@@ -92,13 +92,15 @@ pub(super) fn switch(
             .context("the playing track has no stream to move")?
             .url
             .clone();
-        let (decoder, total, link) = open_stream(runtime, &url, true)?;
+        let near = track.as_ref().map(|cur| cur.resume_at(cur.link.played())).unwrap_or_default();
+        let (decoder, total, link) = open_stream(runtime, &url, near, true)?;
         let from = track
             .as_ref()
             .map(|cur| cur.resume_at(cur.link.played()))
             .unwrap_or_default();
         let guard = link.begin_seek(runtime, SEEK_TIMEOUT);
-        let source = decoder.skip_duration(from);
+        let skip = from.saturating_sub(decoder.start());
+        let source = decoder.skip_duration(skip);
         drop(guard);
         anyhow::ensure!(!link.cancelled(), "audio output switch interrupted");
         stage_source(&next_player, pcm::Pcm::prepare(source, &link)?);

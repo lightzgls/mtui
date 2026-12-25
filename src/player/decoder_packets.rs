@@ -106,6 +106,7 @@ fn decoder() -> AacDecoder {
         codec: Box::new(codec),
         track_id: 0,
         total: Some(Duration::from_secs(4)),
+        start: Duration::ZERO,
         channels: ChannelCount::new(1).unwrap(),
         sample_rate: SampleRate::new(4).unwrap(),
         samples: Vec::new(),

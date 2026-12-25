@@ -1,5 +1,8 @@
 //! The audio pipeline: HTTPS -> bounded ring buffer -> symphonia -> rodio.
 //!
+//! This is the path for a song that is one audio file. YouTube's songs arrive as
+//! playlists and take the shorter path in [`super::hls`].
+//!
 //! The memory-critical invariant lives here. Audio is *never* buffered in full;
 //! `stream-download`'s bounded storage is a fixed-size circular buffer that
 //! overwrites its oldest bytes and back-pressures the downloader when the
@@ -9,8 +12,7 @@
 //! The known bottleneck is googlevideo's throttle. A single sequential GET is
 //! held to roughly twice playback rate -- measured at a flat ~32 KB/s from the
 //! first byte -- while the *same* bytes fetched as 512 KB `Range` chunks come
-//! down at ~6 MB/s, two hundred times faster. That is why yt-dlp itself
-//! downloads in chunks. [`PREFETCH_BYTES`] currently buys time-to-first-sound
+//! down at ~6 MB/s, two hundred times faster. [`PREFETCH_BYTES`] currently buys time-to-first-sound
 //! back from the throttle rather than removing it; removing it means a custom
 //! `SourceStream` that issues sequential range requests, which would also make
 //! seeking cheap. The bounded-memory invariant above is unaffected either way.
@@ -143,6 +145,9 @@ mod tests {
 
     use rodio::Source;
 
+    use crate::player::chunked::StreamLink;
+    use crate::player::decoder::AacDecoder;
+
     /// The stream these tests run against: a well-known video by default, or
     /// whatever `MTUI_VIDEO_ID` names -- which is how a track that misbehaved
     /// for a user gets put under the same measurements.
@@ -168,71 +173,19 @@ mod tests {
     }
 
     fn resolve_track(id: &str) -> crate::source::StreamUrl {
-        let yt = crate::source::youtube::YouTube::new(
-            std::env::var("MTUI_YT_DLP").unwrap_or_else(|_| "yt-dlp".into()),
-        )
-        .with_js_runtime(std::env::var("MTUI_JS_RUNTIME").ok());
-        crate::source::resolve_stream(&yt, id)
-            .expect("resolve failed")
+        crate::source::resolve_stream(id).expect("resolve failed")
     }
 
-    #[test]
-    #[ignore = "hits YouTube and uses the audio device silently for one minute"]
-    fn native_handoff_keeps_the_player_clock_and_audio_running() {
-        use crate::player::{Command, PlayState, Player, PlayerEvent};
-        use mtui_resolver::{PlaybackSession, ResolveRequest, Resolver};
-
-        let id = std::env::var("MTUI_VIDEO_ID").unwrap_or_else(|_| "14OBXAjgj7U".into());
-        let mut resolver = Resolver::new(std::env::var("MTUI_YT_DLP").unwrap_or_else(|_| "yt-dlp".into())).unwrap();
-        if let Some(cookies) = crate::runtime::config::Cookies::available().unwrap() {
-            resolver.set_session(Some(PlaybackSession::new(cookies.header(), cookies.sapisid())));
+    /// Opens a song the way the player does, playlist or not.
+    fn open_song(runtime: &tokio::runtime::Runtime, url: &str) -> (AacDecoder, StreamLink) {
+        let link = StreamLink::default();
+        if !mtui_resolver::hls::is_playlist(url) {
+            let (stream, link) = runtime.block_on(super::open_with_link(url, link)).expect("open failed");
+            return (super::decoder(stream).expect("decoder failed"), link);
         }
-        let native = resolver.resolve_fast(ResolveRequest::new(&id)).unwrap();
-        let player = Player::spawn(0.0, None).unwrap();
-        player.send(Command::Play {
-            url: native.url, format: native.format, title: "Playback regression test".into(), id: id.clone(),
-        }).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let background = std::thread::spawn({
-            let id = id.clone();
-            move || tx.send(resolve_track(&id)).unwrap()
-        });
-        let started = Instant::now();
-        let mut last = Duration::ZERO;
-        let mut replacement = None;
-        let mut pending_resume = None;
-        loop {
-            assert!(started.elapsed() < Duration::from_secs(100), "player never reached one minute");
-            if let Ok(fresh) = rx.try_recv() {
-                println!("complete handoff stream: itag {:?}", fresh.format.itag);
-                player.send(Command::ArmReplacement { id: id.clone(), url: fresh.url.clone(), format: fresh.format }).unwrap();
-                replacement = Some(fresh);
-            }
-            while let Some(event) = player.poll_event() {
-                if let PlayerEvent::NeedsUrl { from, .. } = event {
-                    pending_resume = Some(from);
-                }
-            }
-            if let Some(fresh) = replacement.as_ref()
-                && let Some(from) = pending_resume.take()
-            {
-                player.send(Command::Resume { url: fresh.url.clone(), format: fresh.format, from }).unwrap();
-            }
-            let snapshot = player.snapshot();
-            assert!(snapshot.error.is_none(), "playback failed: {:?}", snapshot.error);
-            assert!(snapshot.position + Duration::from_millis(100) >= last,
-                "player jumped backwards from {last:?} to {:?}", snapshot.position);
-            last = snapshot.position;
-            if last >= Duration::from_secs(60) {
-                assert_eq!(snapshot.state, PlayState::Playing);
-                assert!(replacement.is_some(), "background stream was never applied");
-                println!("player reached {:.2}s in {:.2}s without resetting", last.as_secs_f64(), started.elapsed().as_secs_f64());
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        player.send(Command::Stop).unwrap();
-        background.join().unwrap();
+        let client = crate::player::chunked::build_client();
+        let opened = runtime.block_on(crate::player::hls::open(&client, url, Duration::ZERO, None, &link)).expect("open failed");
+        (AacDecoder::segments(opened).expect("decoder failed"), link)
     }
 
     /// Exercises the real resolver, bounded downloader and decoder without an
@@ -252,8 +205,7 @@ mod tests {
             let url = std::env::var("MTUI_STREAM_URL").unwrap_or_else(|_| resolve(id));
             let itag = reqwest::Url::parse(&url).unwrap().query_pairs()
                 .find(|(key, _)| key == "itag").map(|(_, value)| value.into_owned());
-            let (stream, link) = runtime.block_on(super::open(&url)).unwrap();
-            let decoder = super::decoder(stream).unwrap();
+            let (decoder, link) = open_song(&runtime, &url);
             let total = decoder.total_duration().expect("track must state its length");
             let per_second = decoder.sample_rate().get() as f64 * decoder.channels().get() as f64;
             let samples = decoder.count();
@@ -289,8 +241,7 @@ mod tests {
             .build()
             .expect("could not build runtime");
 
-        let (stream, _link) = runtime.block_on(super::open(&url)).expect("open failed");
-        let decoder = super::decoder(stream).expect("decoder failed");
+        let (decoder, _link) = open_song(&runtime, &url);
         let per_second = decoder.sample_rate().get() as usize * decoder.channels().get() as usize;
 
         let total = decoder
@@ -345,8 +296,7 @@ mod tests {
             .expect("could not build runtime");
 
         // Wound straight to the mark, which is the path a rewind takes.
-        let (stream, _link) = runtime.block_on(super::open(&url)).expect("open failed");
-        let decoder = super::decoder(stream).expect("decoder failed");
+        let (decoder, _link) = open_song(&runtime, &url);
         let per_second = decoder.sample_rate().get() as usize * decoder.channels().get() as usize;
         let shift = per_second / 2;
 
@@ -361,8 +311,7 @@ mod tests {
 
         // Played to the same mark, which is the path an uninterrupted listen
         // takes and the one the wound stream has to agree with.
-        let (stream, _link) = runtime.block_on(super::open(&url)).expect("open failed");
-        let mut decoder = super::decoder(stream).expect("decoder failed");
+        let (mut decoder, _link) = open_song(&runtime, &url);
         let to_mark = MARK.as_secs() as usize * per_second;
         assert_eq!(
             decoder.by_ref().take(to_mark).count(),
@@ -454,7 +403,7 @@ mod tests {
             .build()
             .expect("could not build runtime");
 
-        let (stream, link) = runtime.block_on(super::open(&url)).expect("open failed");
+        let (mut decoder, link) = open_song(&runtime, &url);
 
         // Stands in for the player thread and the app behind it: watches for a
         // downloader that has been refused, resolves a fresh URL, and hands it
@@ -468,14 +417,13 @@ mod tests {
             let id = id.clone();
             let done = std::sync::Arc::clone(&finished);
             move || {
-                let yt = crate::source::youtube::YouTube::default();
                 while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     if link.wants_url().is_some() {
                         let at = Instant::now();
                         // The same cascade the worker uses, cap check and
                         // all. Answering with anything cheaper hands back a URL
                         // capped exactly like the one being recovered from.
-                        match crate::source::resolve_stream(&yt, &id) {
+                        match crate::source::resolve_stream(&id) {
                             Ok(fresh) => {
                                 refreshes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 println!("--- fresh URL in {:.2}s", at.elapsed().as_secs_f64());
@@ -492,7 +440,6 @@ mod tests {
             }
         });
 
-        let mut decoder = super::decoder(stream).expect("decoder failed");
         let per_second = decoder.sample_rate().get() as u64 * decoder.channels().get() as u64;
         // What the player itself compares against to tell a track that ended
         // from a stream that died, so the verdict here is the one it would give.
@@ -609,19 +556,8 @@ mod tests {
             .expect("could not build runtime");
 
         let start = Instant::now();
-        let (stream, _link) = runtime.block_on(super::open(&url)).expect("open failed");
-        println!(
-            "open (prefetch {} KB)  : {:.2}s",
-            super::PREFETCH_BYTES / 1024,
-            start.elapsed().as_secs_f64()
-        );
-
-        let at_decoder = Instant::now();
-        let mut decoder = super::decoder(stream).expect("decoder failed");
-        println!(
-            "Decoder::new_mp4      : {:.2}s",
-            at_decoder.elapsed().as_secs_f64()
-        );
+        let (mut decoder, _link) = open_song(&runtime, &url);
+        println!("open and decode       : {:.2}s", start.elapsed().as_secs_f64());
 
         let at_first = Instant::now();
         let first = decoder.next();

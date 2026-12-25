@@ -29,6 +29,9 @@ impl Cancellation {
     }
 }
 
+/// For requests that a page of YouTube Music makes itself.
+pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 

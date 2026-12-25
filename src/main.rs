@@ -3,7 +3,7 @@
 //! MTUI -- a terminal music player built to stay small in memory.
 //!
 //! This thread renders and reads input; a player thread owns audio, and the
-//! source workers own everything that touches the network or spawns yt-dlp.
+//! source workers own everything that touches the network.
 //! Nothing that can block for more than a frame happens here.
 //!
 //! The program has two faces and spends its life in one or the other: the
@@ -78,8 +78,8 @@ fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     update::cleanup_completed();
     #[cfg(windows)]
-    if let Some((recover, silent)) = session::helper_request() {
-        return session::run_helper(recover, silent);
+    if session::helper_request() {
+        return session::run_helper();
     }
     #[cfg(windows)]
     if console::is_host() {
@@ -146,25 +146,13 @@ fn start(instance: &instance::Instance) -> Result<()> {
 }
 
 fn run(settings: config::Settings, mut tray: Option<Tray>, instance: &instance::Instance) -> Result<()> {
-    // Offline files remain playable even when the optional online tools
-    // cannot be provisioned on this machine.
-    let yt = if app::start_local() {
-        source::youtube::YouTube::default()
-    } else {
-        source::youtube::bootstrap::locate()
-            .and_then(source::youtube::bootstrap::with_js_runtime)
-            .unwrap_or_else(|error| {
-                diagnostics::warn("source", &format!("Online tools unavailable: {error}"));
-                source::youtube::YouTube::default()
-            })
-    };
-
     // Each foreground window probes its own host before entering the alternate
     // screen, including a newly created window after returning from the tray.
     let graphics = graphics::Graphics::blocks();
 
     let player = Player::spawn(settings.volume, settings.output_device.clone())?;
-    let source = SourceWorker::spawn(yt)?;
+    let source = SourceWorker::spawn()?;
+    session::keep_renewed();
     let mut app = App::new(player, source, graphics, settings);
     let media = match media::MediaSession::spawn() {
         Ok(session) => Some(session),
@@ -187,6 +175,8 @@ fn run(settings: config::Settings, mut tray: Option<Tray>, instance: &instance::
             break;
         }
     }
+
+    session::settle();
 
     // The track that was playing when the user quit. Written here rather than
     // left to the metadata worker, which is not joined on the way out -- see
@@ -304,7 +294,7 @@ fn run_foreground(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
             }
 
             // Block for input, but wake so clocks and workers advance.
-            let tick = if app.awaiting() { BUSY_TICK } else { TICK };
+            let tick = app.tick(if app.awaiting() { BUSY_TICK } else { TICK });
             if let Some(event) = input
                 .next(tick)
                 .context("could not poll foreground input")?
@@ -736,7 +726,7 @@ fn run_background(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
 
         // Give the audio worker's pause/resume acknowledgement a quick refresh
         // instead of waiting half a second before starting the icon transition.
-        let tick = if app.awaiting() || refresh_after_command { BUSY_TICK } else { IDLE_TICK };
+        let tick = app.tick(if app.awaiting() || refresh_after_command { BUSY_TICK } else { IDLE_TICK });
         refresh_after_command = false;
         if let Some(command) = icon.next_command(tick) {
             app.handle_tray(command);

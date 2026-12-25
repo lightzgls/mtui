@@ -147,9 +147,9 @@ foreach ($path in $targets) {
     $link = $shell.CreateShortcut($path)
     $link.TargetPath = $target
     $link.Arguments = $arguments
-    # Nothing MTUI does depends on this -- its config lives in %APPDATA% and the
-    # yt-dlp it fetches in %LOCALAPPDATA% -- but a shortcut with no working
-    # directory of its own inherits one, and then the program holds a directory
+    # Nothing MTUI does depends on this -- its config lives in %APPDATA% and its
+    # caches in %LOCALAPPDATA% -- but a shortcut with no working directory of
+    # its own inherits one, and then the program holds a directory
     # open for as long as it runs.
     $link.WorkingDirectory = Split-Path -Parent $Exe
     # Icon 0 of the binary is the one build.rs put there. Named explicitly

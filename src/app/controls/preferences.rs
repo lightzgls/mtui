@@ -15,7 +15,7 @@ use crate::app::browse::navigation::moved_cursor;
 pub enum Setting {
     Output,
     PrecisionVolume,
-    AccountFallback,
+    AgeRestrictedSongs,
     Theme,
     Cover,
     Renderer,
@@ -34,7 +34,7 @@ impl Setting {
     pub const ALL: [Self; 15] = [
         Self::Output,
         Self::PrecisionVolume,
-        Self::AccountFallback,
+        Self::AgeRestrictedSongs,
         Self::Theme,
         Self::Cover,
         Self::Renderer,
@@ -58,7 +58,7 @@ impl Setting {
 
     pub fn section(self) -> &'static str {
         match self {
-            Self::Output | Self::PrecisionVolume | Self::AccountFallback => "Playback",
+            Self::Output | Self::PrecisionVolume | Self::AgeRestrictedSongs => "Playback",
             Self::Theme | Self::Cover | Self::Renderer | Self::Layout | Self::KeyHints => "Appearance",
             Self::Discord | Self::Tray | Self::TrayClick => "Integrations",
             Self::DownloadFolder | Self::AutoUpdate | Self::Updates | Self::Terminal => "App",
@@ -69,7 +69,7 @@ impl Setting {
         match self {
             Self::Output => "Audio output",
             Self::PrecisionVolume => "Precision volume",
-            Self::AccountFallback => "Use my account for blocked songs",
+            Self::AgeRestrictedSongs => "Play age-restricted songs",
             Self::Theme => "Colors",
             Self::Layout => "Panel sizes",
             Self::Cover => "Cover style",
@@ -89,7 +89,7 @@ impl Setting {
         match self {
             Self::Output => "System default follows your operating system's audio output.",
             Self::PrecisionVolume => "Scroll over the current song's cover to change volume by 1% per wheel step.",
-            Self::AccountFallback => "YouTube may ban your account for this. If a song plays no other way, yt-dlp tries it with your sign-in. Never used for downloads.",
+            Self::AgeRestrictedSongs => "Asks YouTube for them with your account once you sign in, at your own risk. Other songs and downloads never use it.",
             Self::Theme => "Follow the current song's cover, or keep one color. High contrast makes all text easy to read.",
             Self::Layout => "Drag the lines between panels to resize them. Press Enter here to restore the original sizes.",
             Self::Cover => "Choose detailed artwork or a cover drawn with text.",
@@ -106,7 +106,7 @@ impl Setting {
     }
 
     pub fn is_toggle(self) -> bool {
-        matches!(self, Self::PrecisionVolume | Self::AccountFallback | Self::KeyHints | Self::Discord | Self::Tray | Self::TrayClick | Self::AutoUpdate)
+        matches!(self, Self::PrecisionVolume | Self::AgeRestrictedSongs | Self::KeyHints | Self::Discord | Self::Tray | Self::TrayClick | Self::AutoUpdate)
     }
 
     pub fn enabled(self) -> bool {
@@ -289,7 +289,7 @@ impl App {
                 value: match setting {
                     Setting::Output => self.output_device_label().to_string(),
                     Setting::PrecisionVolume => if self.precision_volume { "On" } else { "Off" }.to_string(),
-                    Setting::AccountFallback => if self.source.account_fallback() { "On" } else { "Off" }.to_string(),
+                    Setting::AgeRestrictedSongs => if self.source.age_restricted_songs() { "On" } else { "Off" }.to_string(),
                     Setting::Theme => self.theme.label().to_string(),
                     Setting::Layout => if self.splits.layout == config::Layout::default() { "Original" } else { "Custom" }.to_string(),
                     Setting::Cover => cover_label(self.cover_style).to_string(),
@@ -345,7 +345,7 @@ impl App {
                 )
             })
             .collect(),
-            Setting::PrecisionVolume | Setting::AccountFallback | Setting::Layout | Setting::KeyHints | Setting::Discord | Setting::Tray | Setting::TrayClick | Setting::AutoUpdate | Setting::Updates | Setting::DownloadFolder => Vec::new(),
+            Setting::PrecisionVolume | Setting::AgeRestrictedSongs | Setting::Layout | Setting::KeyHints | Setting::Discord | Setting::Tray | Setting::TrayClick | Setting::AutoUpdate | Setting::Updates | Setting::DownloadFolder => Vec::new(),
         };
         values
             .into_iter()
@@ -403,16 +403,17 @@ impl App {
         }
     }
 
-    fn toggle_account_fallback(&mut self) {
-        let enabled = !self.source.account_fallback();
-        let settings = config::Settings { account_fallback: enabled, ..self.current_settings() };
+
+    fn toggle_age_restricted_songs(&mut self) {
+        let enabled = !self.source.age_restricted_songs();
+        let settings = config::Settings { age_restricted_songs: enabled, ..self.current_settings() };
         match settings.save() {
             Ok(()) => {
-                self.source.set_account_fallback(enabled);
+                self.source.set_age_restricted_songs(enabled);
                 self.status = if enabled {
-                    "On. YouTube may ban accounts used this way; press Enter to turn it off"
+                    "Age-restricted songs play once you are signed in"
                 } else {
-                    "Your account is never given to yt-dlp"
+                    "Age-restricted songs do not play; no song uses your account"
                 }.into();
             }
             Err(error) => self.status = format!("could not save the account preference: {error:#}"),
@@ -551,7 +552,7 @@ impl App {
             Setting::DownloadFolder => return self.edit_download_folder(),
             Setting::Output => self.cycle_audio_output(forward),
             Setting::PrecisionVolume => self.toggle_precision_volume(),
-            Setting::AccountFallback => self.toggle_account_fallback(),
+            Setting::AgeRestrictedSongs => self.toggle_age_restricted_songs(),
             Setting::Theme => {
                 let themes = config::Theme::ALL;
                 let index = themes.iter().position(|theme| *theme == self.theme).unwrap_or(0);
@@ -709,7 +710,7 @@ impl App {
             layout: self.splits.layout,
             offline_sort: self.offline_sort,
             auto_update: self.auto_update,
-            account_fallback: self.source.account_fallback(),
+            age_restricted_songs: self.source.age_restricted_songs(),
         }
     }
 

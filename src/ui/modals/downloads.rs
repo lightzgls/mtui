@@ -355,13 +355,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Downloads two Blender open movies' audio into MTUI_MUSIC_DIR with MTUI_YT_DLP"]
+    #[ignore = "Downloads two Blender open movies' audio into MTUI_MUSIC_DIR"]
     fn two_real_songs_download_together() {
         assert!(std::env::var_os("MTUI_MUSIC_DIR").is_some());
-        let yt = crate::source::youtube::YouTube::new(std::env::var("MTUI_YT_DLP").unwrap())
-            .with_js_runtime(std::env::var("MTUI_JS_RUNTIME").ok());
         let (mut app, _driver, _requests) = crate::app::testing::scenarios::fixture();
-        app.queue_real_downloads(yt, &["aqz-KE-bpKQ", "eRsGyueVLvQ"]);
+        app.queue_real_downloads(&["aqz-KE-bpKQ", "eRsGyueVLvQ"], crate::source::local::Format::M4a);
         app.handle_mouse_action(MouseAction::OpenDownloads).unwrap();
         let mut most = 0;
         let mut frame = String::new();

@@ -180,7 +180,7 @@ pub struct PendingReport {
 
 impl PendingReport {
     pub(super) fn belongs_to(&self, cookies: &crate::runtime::config::Cookies) -> bool {
-        self.session_scope.as_deref() == Some(cookies.report_scope().as_str())
+        self.session_scope.as_deref().is_some_and(|scope| cookies.owns_report(scope))
     }
 
     #[cfg(test)]
@@ -720,8 +720,7 @@ impl Journal {
 
     /// Rewrites the file from what is held in memory.
     ///
-    /// Through a temporary path and a rename, on the same argument
-    /// [`crate::source::youtube::bootstrap`] makes: a compaction interrupted halfway
+    /// Through a temporary path and a rename: a compaction interrupted halfway
     /// through would otherwise truncate the user's entire listening history,
     /// which is the one thing here that cannot be re-fetched.
     fn compact(&mut self) {
@@ -1012,6 +1011,12 @@ mod tests {
         report.session_scope = Some(first.report_scope());
         assert!(report.belongs_to(&first));
         assert!(!report.belongs_to(&second));
+
+        // A renewal keeps the account, and with it the plays still to be sent.
+        assert!(report.belongs_to(&Cookies::from_header("SAPISID=fixture-a; __Secure-1PSIDTS=new").unwrap()));
+        // Reports written by 0.12.1 name the cookies: this is SHA-256 of the header.
+        report.session_scope = Some("e7b22876dbd7d38fceafb54276b726d29c187fbf0cc1f3e8203cc36c4ea5cc1b".into());
+        assert!(report.belongs_to(&first) && !report.belongs_to(&second));
     }
 
     fn track(id: &str, artist: &str) -> Track {

@@ -8,6 +8,7 @@
 pub mod backend;
 pub mod chunked;
 mod decoder;
+mod hls;
 mod output;
 mod pcm;
 
@@ -39,6 +40,10 @@ const SEEK_TIMEOUT: Duration = Duration::from_secs(5);
 struct PlaybackRuntime {
     runtime: tokio::runtime::Runtime,
     active_stream: Arc<Mutex<Option<StreamLink>>>,
+    /// Shared by every song, so that a seek reuses an open connection.
+    client: reqwest::Client,
+    /// The song that plays next and its first segment.
+    next: Arc<Mutex<Option<(String, bytes::Bytes)>>>,
 }
 
 impl std::ops::Deref for PlaybackRuntime {
@@ -47,6 +52,26 @@ impl std::ops::Deref for PlaybackRuntime {
 }
 
 impl PlaybackRuntime {
+    fn new(runtime: tokio::runtime::Runtime, active_stream: Arc<Mutex<Option<StreamLink>>>) -> Self {
+        Self { runtime, active_stream, client: chunked::build_client(), next: Arc::default() }
+    }
+
+    fn prepare(&self, url: String) {
+        let (client, next) = (self.client.clone(), self.next.clone());
+        self.runtime.spawn(async move {
+            // Not reported: the song is opened normally when it plays.
+            if let Ok(first) = hls::beginning(&client, &url).await
+                && let Ok(mut next) = next.lock()
+            {
+                *next = Some((url, first));
+            }
+        });
+    }
+
+    fn take_prepared(&self, url: &str) -> Option<bytes::Bytes> {
+        Some(self.next.lock().ok()?.take_if(|(prepared, _)| prepared == url)?.1)
+    }
+
     fn activate(&self, link: &StreamLink) {
         if let Ok(mut active) = self.active_stream.lock() {
             *active = Some(link.clone());
@@ -71,14 +96,17 @@ const PROGRESS: Duration = Duration::from_secs(5);
 pub enum Command {
     /// A different track is being loaded: stop, and say so.
     ///
-    /// Sent the moment the user chooses something, which is seconds before the
-    /// [`Self::Play`] that follows it -- resolving a URL spawns yt-dlp. Without
+    /// Sent the moment the user chooses something, which is up to seconds before
+    /// the [`Self::Play`] that follows it, once the song was looked up. Without
     /// this the previous song keeps playing under the new one's title and
     /// progress bar for the whole of that wait, which is the player telling the
     /// user two different things about what they are listening to.
     Load {
         title: String,
     },
+    /// Fetch the beginning of the song that plays next, so that it can follow
+    /// without a pause. Changes nothing about what is playing.
+    Prepare { url: String },
     /// Stream and play a resolved URL, replacing whatever is playing.
     ///
     /// `id` is carried so that a stream which dies mid-track can be recovered
@@ -99,14 +127,6 @@ pub enum Command {
         url: String,
         format: AudioFormat,
         from: Duration,
-    },
-    /// A verified whole-file stream resolved while the fast native URL is
-    /// already playing. Same-format URLs are armed directly on the downloader;
-    /// other formats are held for a track-time rebuild at the cap.
-    ArmReplacement {
-        id: String,
-        url: String,
-        format: AudioFormat,
     },
     /// A requested URL could not be produced, so the track cannot go on.
     ///
@@ -132,8 +152,8 @@ pub enum Command {
 
 /// Something the player needs from the app, which owns the source worker.
 ///
-/// The player thread deliberately cannot resolve a URL itself -- that means
-/// yt-dlp, a cache and a network client, none of which belong next to the audio
+/// The player thread deliberately cannot resolve a URL itself -- that means a
+/// cache and a network client, neither of which belongs next to the audio
 /// callback. So it asks, the same way the UI asks it to play.
 #[derive(Debug, Clone)]
 pub enum PlayerEvent {
@@ -154,6 +174,17 @@ pub enum PlayerEvent {
     OutputChanged { id: Option<String>, name: String },
     /// The old speaker is still active because the requested one could not open.
     OutputChangeFailed { why: String },
+}
+
+/// Decodes a song that arrived as bare AAC frames, to save it in another format.
+pub(crate) fn decode_aac(file: std::fs::File) -> Result<impl Source<Item = f32>> {
+    decoder::AacDecoder::frames(file)
+}
+
+/// Decodes a saved song the way playback does, for tests of the files.
+#[cfg(test)]
+pub(crate) fn decode_saved(file: std::fs::File) -> Result<impl Source<Item = f32>> {
+    decoder::AacDecoder::local(file)
 }
 
 /// A selectable audio output exposed to the settings UI.
@@ -201,6 +232,8 @@ pub struct Snapshot {
     pub volume: f32,
     /// Last playback error, shown as a transient message. Cleared on next play.
     pub error: Option<String>,
+    /// A live stream: `position` only says how long it has been playing.
+    pub live: bool,
 }
 
 /// Handle to the player thread. Dropping it stops playback and joins the thread.
@@ -270,21 +303,12 @@ impl Player {
     /// Sends a command. Fails only if the player thread has died.
     pub fn send(&self, cmd: Command) -> Result<()> {
         let active = self.active_stream.lock().ok().and_then(|active| active.clone());
-        let replacement = match &cmd {
-            Command::ArmReplacement { id, url, format } => Some((id.clone(), url.clone(), *format)),
-            _ => None,
-        };
-        let interrupt = active.clone()
+        let interrupt = active
             .filter(|link| matches!(cmd, Command::Load { .. } | Command::Play { .. } | Command::Stop | Command::Shutdown)
                 || (link.seeking() && matches!(cmd, Command::Seek(_) | Command::SeekToEnd(_) | Command::SetOutput(_))));
         self.tx.send(cmd).context("player thread is gone")?;
         if let Some(link) = interrupt {
             link.cancel();
-        }
-        if let Some((id, url, format)) = replacement
-            && let Some(link) = active.filter(StreamLink::seeking)
-        {
-            link.replace_during_seek(&id, format, &url);
         }
         Ok(())
     }
@@ -358,7 +382,6 @@ struct Track {
     /// call the track finished and move on to the next song.
     seeking_to: Option<Duration>,
     rebuilds: u8,
-    replacement: Option<(String, AudioFormat)>,
 }
 
 /// Why the queue went empty, decided before anything is touched so the caller
@@ -380,6 +403,10 @@ enum Ending {
 }
 
 impl Track {
+    fn is_live(&self) -> bool {
+        self.total.is_none() && mtui_resolver::hls::is_playlist(&self.url)
+    }
+
     /// Device/source clocks can drain to zero while a replacement is opening.
     fn resume_at(&self, clock: Duration) -> Duration {
         self.seeking_to.unwrap_or_else(|| self.position.max(self.offset.saturating_add(clock)))
@@ -393,16 +420,6 @@ impl Track {
         self.offset = from;
         self.position = from;
         self.seeking_to = None;
-    }
-
-    fn arm_replacement(&mut self, url: String, format: AudioFormat) {
-        if same_representation(self.format, format) && same_file(&self.url, &url) {
-            if self.link.supply_url(&url) {
-                self.url = url;
-            }
-        } else {
-            self.replacement = Some((url, format));
-        }
     }
 
     /// Returns the budget once the current stream has played for [`PROGRESS`].
@@ -519,7 +536,7 @@ fn run(
             return;
         }
     };
-    let runtime = PlaybackRuntime { runtime, active_stream: active_stream.clone() };
+    let runtime = PlaybackRuntime::new(runtime, active_stream.clone());
 
     // Opening the device can fail on a machine with no audio output at all.
     // Report it and idle rather than killing the app.
@@ -562,6 +579,9 @@ fn run(
     // position stays live and end-of-track is noticed. A purely command-driven
     // loop would freeze the clock the moment the queue went quiet.
     const TICK: Duration = Duration::from_millis(50);
+    // Around the end of a song, where every wait is heard as silence.
+    const ENDING_TICK: Duration = Duration::from_millis(5);
+    const ENDING: Duration = Duration::from_millis(500);
 
     // Mirrored rather than read back out of the snapshot, so the tick below can
     // branch on the state without taking the lock the UI is reading through.
@@ -580,7 +600,12 @@ fn run(
     let mut asked_for_url = false;
 
     loop {
-        let interval = if state == PlayState::Playing { TICK } else { Duration::from_millis(250) };
+        let ending = track.as_ref().is_some_and(|cur| cur.total.is_some_and(|total| cur.position + ENDING >= total));
+        let interval = match state {
+            PlayState::Playing if ending => ENDING_TICK,
+            PlayState::Playing => TICK,
+            _ => Duration::from_millis(250),
+        };
         let cmd = match queued.pop_front() {
             Some(cmd) => Some(cmd),
             None => match rx.recv_timeout(interval) {
@@ -604,8 +629,10 @@ fn run(
                         s.title = title;
                         s.position = Duration::ZERO;
                         s.error = None;
+                        s.live = false;
                     });
                 }
+                Command::Prepare { url } => runtime.prepare(url),
                 Command::Play {
                     url,
                     format,
@@ -618,11 +645,12 @@ fn run(
                         s.title = title.clone();
                         s.position = Duration::ZERO;
                         s.error = None;
+                        s.live = false;
                     });
                     // The loop's own copy is left alone until this settles: the
                     // open below blocks, and nothing can read it in the
                     // meantime. What the UI renders is the snapshot above.
-                    match open_stream(&runtime, &url, false) {
+                    match open_stream(&runtime, &url, Duration::ZERO, false) {
                         Ok((decoder, total, link)) => {
                             // Opening blocks this thread for a second or more,
                             // and whatever arrived during it is newer than this
@@ -632,7 +660,6 @@ fn run(
                             if drain(&rx, &mut queued) {
                                 continue;
                             }
-                            link.set_identity(&id, format, &url);
                             if let Err(error) = play_source(&runtime, &player, decoder, &link, Duration::ZERO, false) {
                                 if !link.cancelled() {
                                     player.stop();
@@ -655,7 +682,6 @@ fn run(
                                 position: Duration::ZERO,
                                 seeking_to: None,
                                 rebuilds: 0,
-                                replacement: None,
                             });
                             state = set_state(&snapshot, PlayState::Playing);
                         }
@@ -702,7 +728,9 @@ fn run(
                     // resolver worked. Resume from where it is now, rather than
                     // replaying the earlier position carried by the request.
                     let from = resume_position(state, from, cur.position);
-                    let paused = state == PlayState::Paused;
+                    // A seek made while paused may have needed this URL.
+                    let paused = state == PlayState::Paused
+                        || (state == PlayState::Buffering && player.is_paused());
                     let can_splice = same_representation(cur.format, format)
                         && same_file(&cur.url, &url);
 
@@ -727,7 +755,6 @@ fn run(
                     // the same offset in another. End the downloader's wait and
                     // rebuild from track time instead of splicing the files.
                     cur.link.decline();
-                    cur.replacement = None;
                     // Buffered audio keeps advancing while a different encoding
                     // opens. Sample the outgoing clock after that network wait.
                     let result = if matches!(state, PlayState::Playing | PlayState::Paused) {
@@ -735,7 +762,7 @@ fn run(
                     } else {
                         cur.url = url;
                         cur.format = format;
-                        start_stream(&runtime, &player, &cur.url, from, (&cur.id, format), paused)
+                        start_stream(&runtime, &player, &cur.url, from, paused)
                             .map(|(total, link)| cur.commit_stream(total, link, from))
                     };
                     match result {
@@ -755,19 +782,6 @@ fn run(
                                 format!("stream stopped at {}: {e:#}", clock(from)),
                             );
                         }
-                    }
-                }
-                Command::ArmReplacement { id, url, format } => {
-                    if let Some((id, title)) = failed_start.take_if(|(failed, _)| *failed == id) {
-                        queued.push_front(Command::Play { id, title, url, format });
-                        continue;
-                    }
-                    let Some(cur) = track.as_mut().filter(|cur| cur.id == id) else {
-                        continue;
-                    };
-                    cur.arm_replacement(url, format);
-                    if state == PlayState::Buffering && cur.link.cancelled() {
-                        queued.push_front(Command::Seek(cur.position));
                     }
                 }
                 Command::ResumeFailed { why } => {
@@ -809,6 +823,8 @@ fn run(
                         s.title.clear();
                     });
                 }
+                // There is no other place in a live stream to go to.
+                Command::Seek(_) | Command::SeekToEnd(_) if track.as_ref().is_some_and(Track::is_live) => {}
                 Command::Seek(target) => {
                     // Never wait for rodio's seek feedback on this worker. Its
                     // audio callback can be waiting for a URL that only this
@@ -819,7 +835,7 @@ fn run(
                     {
                         continue;
                     }
-                    state = rebuild(&runtime, &player, &snapshot, &mut track, target, &rx, &mut queued);
+                    state = rebuild(&runtime, &player, &events, &snapshot, &mut track, target, &rx, &mut queued);
                     if drain(&rx, &mut queued)
                         || queued.iter().any(|cmd| matches!(cmd, Command::Seek(_) | Command::SeekToEnd(_)))
                     {
@@ -872,8 +888,8 @@ fn run(
             if !drained {
                 cur.note_progress();
             }
-            let position = cur.position;
-            update(&snapshot, |s| s.position = position);
+            let (position, live) = (cur.position, cur.is_live());
+            update(&snapshot, |s| (s.position, s.live) = (position, live));
         }
 
         let active = device.id.clone();
@@ -893,26 +909,7 @@ fn run(
         //
         // Checked before the drain test below, because catching it here is what
         // stops it ever becoming a drain.
-        let armed = track
-            .as_mut()
-            .and_then(|cur| cur.link.wants_url().and_then(|_| cur.replacement.take()));
-        if let Some((url, format)) = armed {
-            let paused = state == PlayState::Paused;
-            match replace_running_stream(&runtime, &player, &mut track, url, format, paused) {
-                Ok(()) => {
-                    let restored = if paused {
-                        PlayState::Paused
-                    } else {
-                        PlayState::Playing
-                    };
-                    state = set_state(&snapshot, restored);
-                }
-                Err(error) => crate::runtime::diagnostics::warn(
-                    "player",
-                    &format!("armed stream replacement failed: {error:#}"),
-                ),
-            }
-        } else if let Some(cur) = track.as_ref()
+        if let Some(cur) = track.as_ref()
             && !asked_for_url
             && cur.link.wants_url().is_some()
         {
@@ -1014,7 +1011,12 @@ fn same_representation(current: AudioFormat, fresh: AudioFormat) -> bool {
 
 /// An itag identifies a quality, not necessarily the same encoded file. Only
 /// splice byte ranges when both signed URLs identify the same size and revision.
+///
+/// Playlists are spliced by segment, see [`hls`], which compares their contents.
 fn same_file(current: &str, fresh: &str) -> bool {
+    if let Some(current) = mtui_resolver::hls::playlist_identity(current) {
+        return Some(current) == mtui_resolver::hls::playlist_identity(fresh);
+    }
     fn identity(url: &str) -> Option<(u64, u64)> {
         let url = reqwest::Url::parse(url).ok()?;
         let mut length = None;
@@ -1052,12 +1054,12 @@ fn replace_running_stream(
     format: AudioFormat,
     paused: bool,
 ) -> Result<()> {
-    let (decoder, total, link) = open_stream(runtime, &url, true)?;
+    let near = track.as_ref().map(|cur| cur.resume_at(cur.link.played())).unwrap_or_default();
+    let (decoder, total, link) = open_stream(runtime, &url, near, true)?;
     let Some(cur) = track.as_mut() else {
         return Ok(());
     };
     let from = cur.resume_at(cur.link.played());
-    link.set_identity(&cur.id, format, &url);
     play_source(runtime, player, decoder, &link, from, paused)?;
     cur.link.cancel();
     cur.url = url;
@@ -1136,9 +1138,11 @@ fn request_url(
 /// through [`request_url`] instead, which replaces the URL rather than trusting
 /// it. A fresh stream can be wound forward to any point in the track, so that
 /// is what a rebuild is.
+#[allow(clippy::too_many_arguments)]
 fn rebuild(
     runtime: &PlaybackRuntime,
     player: &rodio::Player,
+    events: &Sender<PlayerEvent>,
     snapshot: &Arc<Mutex<Snapshot>>,
     track: &mut Option<Track>,
     from: Duration,
@@ -1153,12 +1157,7 @@ fn rebuild(
     // A fresh stream wound forward lands where it was told to by construction,
     // so nothing is left outstanding for the recovery above to aim at.
     cur.seeking_to = None;
-    if let Some((url, format)) = cur.replacement.take() {
-        cur.url = url;
-        cur.format = format;
-    }
     let url = cur.url.clone();
-    let id = cur.id.clone();
     cur.link.cancel();
     player.stop();
 
@@ -1168,7 +1167,7 @@ fn rebuild(
     });
 
     let paused = player.is_paused();
-    match start_stream(runtime, player, &url, from, (&cur.id, cur.format), paused) {
+    match start_stream(runtime, player, &url, from, paused) {
         Ok((total, link)) => {
             // The old stream's log described a stream that no longer exists.
             // Leaving it in place would let a fault from before the seek decide
@@ -1181,15 +1180,22 @@ fn rebuild(
         Err(e) => {
             // The newer command owns the next state. Keep the track identity
             // for a replacement seek and do not report cancellation as failure.
-            let interrupted = drain(rx, queued) || queued.iter().any(|cmd| match cmd {
-                Command::Seek(_) | Command::SeekToEnd(_) | Command::SetOutput(_) => true,
-                Command::ArmReplacement { id: replacing, .. } => *replacing == id,
-                _ => false,
+            let interrupted = drain(rx, queued) || queued.iter().any(|cmd| {
+                matches!(cmd, Command::Seek(_) | Command::SeekToEnd(_) | Command::SetOutput(_))
             });
             if interrupted {
                 return set_state(snapshot, if paused { PlayState::Paused } else { PlayState::Buffering });
             }
             player.stop();
+            // A song's links expire after some hours, for example during a long
+            // pause. Ask for new ones rather than giving the song up.
+            if let Some(cur) = track.as_mut()
+                && mtui_resolver::hls::is_playlist(&cur.url)
+                && cur.rebuilds < MAX_REBUILDS
+            {
+                cur.rebuilds += 1;
+                return request_url(events, snapshot, track, from);
+            }
             *track = None;
             set_error(
                 snapshot,
@@ -1231,9 +1237,13 @@ fn drain(rx: &Receiver<Command>, queued: &mut VecDeque<Command>) -> bool {
 ///
 /// How the stream is handed to symphonia -- and why it is left unable to seek
 /// backwards in it -- is [`backend::decoder`].
+///
+/// `at` is where playback will start. A playlist opens at the segment for that
+/// time; any other stream still opens at the beginning.
 fn open_stream(
     runtime: &PlaybackRuntime,
     url: &str,
+    at: Duration,
     seeking: bool,
 ) -> Result<(
     decoder::AacDecoder,
@@ -1249,8 +1259,15 @@ fn open_stream(
         let total = decoder.total_duration();
         return Ok((decoder, total, link));
     }
+    let first = at.is_zero().then(|| runtime.take_prepared(url)).flatten();
     let opened = runtime.block_on(async {
-        let mut opening = std::pin::pin!(backend::open_with_link(url, link.clone()));
+        let mut opening = std::pin::pin!(async {
+            if mtui_resolver::hls::is_playlist(url) {
+                hls::open(&runtime.client, url, at, first, &link).await.map(Stream::Segments)
+            } else {
+                backend::open_with_link(url, link.clone()).await.map(|(stream, _)| Stream::File(stream))
+            }
+        });
         loop {
             if link.cancelled() {
                 anyhow::bail!(if link.seek_timed_out() { "seek timed out" } else { "stream opening interrupted" });
@@ -1272,10 +1289,13 @@ fn open_stream(
             }
         ),
     );
-    let (stream, link) = opened?;
+    let stream = opened?;
 
     let started = Instant::now();
-    let decoded = backend::decoder(stream);
+    let decoded = match stream {
+        Stream::Segments(opened) => decoder::AacDecoder::segments(opened).context("could not decode audio stream"),
+        Stream::File(stream) => backend::decoder(stream),
+    };
     drop(guard);
     if link.cancelled() {
         anyhow::bail!(if link.seek_timed_out() { "seek timed out" } else { "stream opening interrupted" });
@@ -1297,6 +1317,11 @@ fn open_stream(
     Ok((decoder, total, link))
 }
 
+enum Stream {
+    Segments(hls::Opened),
+    File(backend::AudioStream),
+}
+
 /// Hands an opened stream to rodio, starting `skip` into the track.
 fn play_source(
     runtime: &PlaybackRuntime,
@@ -1306,6 +1331,7 @@ fn play_source(
     skip: Duration,
     paused: bool,
 ) -> Result<()> {
+    let skip = skip.saturating_sub(decoder.start());
     let guard = link.begin_seek(runtime, SEEK_TIMEOUT);
     // Winding happens before touching rodio. Waiting for the audio callback's
     // seek acknowledgement can permanently strand the command worker.
@@ -1334,11 +1360,9 @@ fn start_stream(
     player: &rodio::Player,
     url: &str,
     skip: Duration,
-    identity: (&str, AudioFormat),
     paused: bool,
 ) -> Result<(Option<Duration>, StreamLink)> {
-    let (decoder, total, link) = open_stream(runtime, url, true)?;
-    link.set_identity(identity.0, identity.1, url);
+    let (decoder, total, link) = open_stream(runtime, url, skip, true)?;
     play_source(runtime, player, decoder, &link, skip, paused)?;
     Ok((total, link))
 }
@@ -1431,7 +1455,7 @@ mod tests {
         assert!(player.snapshot().position >= Duration::from_millis(300));
         choose(); wait_for_recovery();
         player.send(Command::Stop).unwrap();
-        player.send(Command::ArmReplacement { id: "fixture".into(), url: format!("{base}/valid"), format: AudioFormat { itag: None } }).unwrap();
+        player.send(Command::Resume { url: format!("{base}/valid"), format: AudioFormat { itag: None }, from: Duration::ZERO }).unwrap();
         thread::sleep(Duration::from_millis(300));
         assert_eq!(player.snapshot().state, PlayState::Idle);
         choose(); wait_for_recovery();
@@ -1455,7 +1479,6 @@ mod tests {
             position: Duration::from_secs(position),
             seeking_to: None,
             rebuilds: 0,
-            replacement: None,
         }
     }
 
@@ -1481,35 +1504,18 @@ mod tests {
     }
 
     #[test]
-    fn replacements_are_spliced_only_when_the_representation_matches() {
-        let mut same = track(5, Some(213));
-        same.url = "https://example.com/a.m4a?clen=1234&lmt=5678".into();
-        same.arm_replacement(
-            "https://example.com/refreshed.m4a?clen=1234&lmt=5678".into(),
-            AudioFormat { itag: Some(140) },
-        );
-        assert_eq!(same.url, "https://example.com/refreshed.m4a?clen=1234&lmt=5678");
-        assert!(same.replacement.is_none());
-
-        let mut different = track(5, Some(213));
-        different.arm_replacement(
-            "https://example.com/complete.mp4".into(),
-            AudioFormat { itag: Some(18) },
-        );
-        assert_eq!(different.url, "https://example.com/a.m4a");
-        assert!(matches!(
-            different.replacement,
-            Some((_, AudioFormat { itag: Some(18) }))
-        ));
-    }
-
-    #[test]
     fn the_same_quality_does_not_prove_byte_offsets_are_interchangeable() {
         let original = "https://example.com/a?clen=1234&lmt=5678";
         assert!(same_file(original, "https://other.example/b?lmt=5678&clen=1234&expire=999"));
         assert!(!same_file(original, "https://example.com/b?clen=1234&lmt=5679"));
         assert!(!same_file(original, "https://example.com/b?clen=1235&lmt=5678"));
         assert!(!same_file("https://example.com/a", "https://example.com/a"));
+
+        let playlist = |song: &str, signature: &str| format!(
+            "https://manifest.example/api/manifest/hls_playlist/expire/{signature}/id/{song}/itag/234/playlist/index.m3u8");
+        assert!(same_file(&playlist("a", "1"), &playlist("a", "2")));
+        assert!(!same_file(&playlist("a", "1"), &playlist("b", "1")));
+        assert!(!same_file(&playlist("a", "1"), original));
     }
 
     #[test]

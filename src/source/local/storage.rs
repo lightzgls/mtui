@@ -1,38 +1,43 @@
-use super::{DiskFull, directory, ensure_room, files};
+use super::{directory, ensure_room, fetch, files, flac, m4a, mp3};
 use crate::source::{
     Track, cover,
     http::Http,
     listening::journal::Play,
     lrclib, worker,
     youtube::{
-        YouTube, is_video_id,
+        is_video_id,
         watch::{self, Lyrics},
     },
 };
 use anyhow::{Context, Result, bail, ensure};
 use lofty::{
+    TextEncoding,
     config::WriteOptions,
+    id3::v2::{
+        BinaryFrame, Frame, FrameId, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame, TimestampFormat,
+    },
+    mp4::Ilst,
+    ogg::VorbisComments,
     picture::{Picture, PictureType},
     prelude::*,
-    tag::Tag,
+    tag::{Tag, TagType},
 };
+use rodio::Source;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    io::{BufRead, BufReader, Read},
-    process::{Child, Command, ExitStatus, Stdio},
+    io::{BufReader, BufWriter, Cursor, Read, Write},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
-/// Marks the progress lines yt-dlp is asked to print, so they are never mistaken
-/// for the metadata fields that share its output.
-const PROGRESS_TAG: &str = "mtui-progress";
+/// The song as it arrives, in the folder it is prepared in.
+const DOWNLOADED: &str = "audio.aac";
 
 #[derive(Default)]
 struct Cells {
@@ -44,13 +49,13 @@ struct Cells {
 
 /// Live transfer state of the song being downloaded.
 ///
-/// Written by the thread reading yt-dlp and read by the interface. Atomics keep
+/// Written by the thread that downloads and read by the interface. Atomics keep
 /// a frame from ever waiting on the download.
 #[derive(Clone, Default)]
 pub(crate) struct Progress(Arc<Cells>);
 
 impl Progress {
-    /// Asks the transfer to end. yt-dlp is killed and the song is not kept.
+    /// Asks the transfer to end. The song is not kept.
     pub(crate) fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::Relaxed);
     }
@@ -66,7 +71,7 @@ impl Progress {
         self.0.speed.store(0, Ordering::Relaxed);
     }
 
-    /// Fraction downloaded in `0.0..=1.0`, or `None` until yt-dlp knows the size.
+    /// Fraction downloaded in `0.0..=1.0`, or `None` until the size is known.
     pub(crate) fn fraction(&self) -> Option<f32> {
         self.0
             .known
@@ -85,179 +90,6 @@ impl Progress {
             .store((fraction * 1000.0).round() as u32, Ordering::Relaxed);
         self.0.speed.store(speed, Ordering::Relaxed);
         self.0.known.store(true, Ordering::Relaxed);
-    }
-
-    /// Takes a line if it is a progress report. Returns whether it was one.
-    fn take(&self, line: &str) -> bool {
-        let Some(rest) = line.trim().strip_prefix(PROGRESS_TAG) else {
-            return false;
-        };
-        let (fraction, speed) = parse_progress(rest);
-        if let Some(fraction) = fraction {
-            self.0
-                .permille
-                .store((fraction * 1000.0).round() as u32, Ordering::Relaxed);
-            self.0.known.store(true, Ordering::Relaxed);
-        }
-        self.0.speed.store(speed.unwrap_or(0), Ordering::Relaxed);
-        true
-    }
-}
-
-/// Reads `downloaded total estimate speed`, each of which may be `NA`.
-fn parse_progress(fields: &str) -> (Option<f32>, Option<u64>) {
-    let mut values = fields
-        .split_whitespace()
-        .map(|field| field.parse::<f64>().ok().filter(|v| v.is_finite()));
-    let (done, total, estimate, speed) = (
-        values.next().flatten(),
-        values.next().flatten(),
-        values.next().flatten(),
-        values.next().flatten(),
-    );
-    let fraction = done
-        .zip(total.or(estimate).filter(|t| *t > 0.0))
-        .map(|(done, total)| (done / total).clamp(0.0, 1.0) as f32);
-    (fraction, speed.map(|v| v.max(0.0) as u64))
-}
-
-/// yt-dlp together with every process it starts.
-///
-/// The published yt-dlp is a launcher that runs the real program as a second
-/// process. Killing only the launcher leaves that one downloading, and holding
-/// our pipes open, until the song is complete.
-struct ProcessTree {
-    child: Child,
-    #[cfg(windows)]
-    job: Option<std::os::windows::io::OwnedHandle>,
-}
-
-impl ProcessTree {
-    fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        let child = cmd.spawn()?;
-        Ok(Self {
-            #[cfg(windows)]
-            job: job_for(&child)
-                .inspect_err(|error| {
-                    crate::runtime::diagnostics::warn("download", &format!("No job object for yt-dlp: {error}"));
-                })
-                .ok(),
-            child,
-        })
-    }
-
-    fn kill(&mut self) {
-        #[cfg(windows)]
-        if let Some(job) = &self.job {
-            use std::os::windows::io::AsRawHandle;
-            use windows::Win32::{Foundation::HANDLE, System::JobObjects::TerminateJobObject};
-            // SAFETY: the job handle is owned by `self` and still open.
-            let _ = unsafe { TerminateJobObject(HANDLE(job.as_raw_handle()), 1) };
-        }
-        #[cfg(unix)]
-        // SAFETY: the child leads its own group and has not been waited for,
-        // so its ID cannot have been given to another process.
-        unsafe {
-            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
-        }
-        let _ = self.child.kill();
-    }
-}
-
-/// A job that ends `child` and its descendants when closed, which also covers
-/// MTUI itself being closed or killed in the middle of a song.
-#[cfg(windows)]
-fn job_for(child: &Child) -> windows::core::Result<std::os::windows::io::OwnedHandle> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows::Win32::{Foundation::HANDLE, System::JobObjects::*};
-    // SAFETY: the new handle is owned at once, and both it and the child's
-    // handle stay open for every call; the limits outlive the call reading them.
-    unsafe {
-        let job = OwnedHandle::from_raw_handle(CreateJobObjectW(None, None)?.0);
-        let handle = HANDLE(job.as_raw_handle());
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(
-            handle,
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            size_of_val(&limits) as u32,
-        )?;
-        AssignProcessToJobObject(handle, HANDLE(child.as_raw_handle()))?;
-        Ok(job)
-    }
-}
-
-/// Runs yt-dlp to the end, feeding progress reports to `progress` and keeping
-/// everything else. Both pipes are drained so the child can never block on one.
-fn run_with_progress(
-    mut cmd: Command,
-    progress: &Progress,
-) -> std::io::Result<(ExitStatus, Vec<u8>, String)> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = ProcessTree::spawn(&mut cmd)?;
-    let stderr = child.child.stderr.take().expect("stderr is piped");
-    let stdout = child.child.stdout.take().expect("stdout is piped");
-    let child = Arc::new(Mutex::new(child));
-    let finished = Arc::new(AtomicBool::new(false));
-    // Reading blocks until the pipes close, so a stop request is honoured from
-    // here: killing the process closes them and ends the reads.
-    let watcher = {
-        let (child, finished, progress) = (child.clone(), finished.clone(), progress.clone());
-        std::thread::spawn(move || {
-            while !finished.load(Ordering::Relaxed) {
-                if progress.cancelled() {
-                    if let Ok(mut child) = child.lock() {
-                        child.kill();
-                    }
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        })
-    };
-    let shared = progress.clone();
-    let errors = std::thread::spawn(move || {
-        let mut text = String::new();
-        pump(stderr, &shared, |line| {
-            text.push_str(line);
-            text.push('\n');
-        });
-        text
-    });
-    let mut out = Vec::new();
-    pump(stdout, progress, |line| {
-        out.extend_from_slice(line.as_bytes());
-        out.push(b'\n');
-    });
-    finished.store(true, Ordering::Relaxed);
-    let _ = watcher.join();
-    let status = child.lock().map_err(|_| std::io::Error::other("poisoned"))?.child.wait()?;
-    Ok((status, out, errors.join().unwrap_or_default()))
-}
-
-fn pump(pipe: impl Read, progress: &Progress, mut keep: impl FnMut(&str)) {
-    let mut reader = BufReader::new(pipe);
-    let mut raw = Vec::new();
-    loop {
-        raw.clear();
-        match reader.read_until(b'\n', &mut raw) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let line = String::from_utf8_lossy(&raw);
-                let line = line.trim_end_matches(['\r', '\n']);
-                if !progress.take(line) {
-                    keep(line);
-                }
-            }
-        }
     }
 }
 
@@ -412,31 +244,19 @@ pub(crate) fn remove(entry: &Entry) -> Result<String> {
     Ok("Download removed".into())
 }
 
+/// Decodes the song and writes it in another format.
 fn convert(src: &Path, dest: &Path, format: Format) -> Result<()> {
-    if format == Format::M4a {
-        fs::rename(src, dest)?;
-        return Ok(());
-    }
-    let ffmpeg = crate::source::ffmpeg::find().context("Install FFmpeg for this format")?;
-    let mut cmd = crate::source::command(ffmpeg);
-    cmd.args(["-nostdin", "-loglevel", "error", "-n", "-i"])
-        .arg(src)
-        .args(["-vn", "-map_metadata", "-1"]);
-    if format == Format::Mp3 {
-        cmd.args(["-c:a", "libmp3lame", "-b:a", "320k"]);
-    } else {
-        cmd.args(["-c:a", "flac"]);
-    }
-    ensure!(
-        cmd.arg(dest)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .context("Could not start FFmpeg")?
-            .success(),
-        "Conversion failed"
-    );
+    let expected = m4a::samples(&mut BufReader::new(fs::File::open(src)?))?;
+    let audio = crate::player::decode_aac(fs::File::open(src)?)?;
+    let (channels, rate) = (audio.channels().get().into(), audio.sample_rate().get());
+    let mut out = BufWriter::new(fs::File::create_new(dest)?);
+    let written = match format {
+        Format::Mp3 => mp3::write(audio, channels, rate, &mut out)?,
+        _ => flac::write(audio.map(|sample| (sample * 32768.0).round() as i16), channels, rate, &mut out)?,
+    };
+    out.flush()?;
+    // The decoder ends at damage it cannot skip, without saying so.
+    ensure!(written + 4096 >= expected, "Only a part of the song could be decoded");
     Ok(())
 }
 
@@ -456,23 +276,71 @@ fn lrc(lyrics: &Lyrics) -> String {
         })
         .collect()
 }
+/// Writes the audio in `src` to the new file `dest` with its tags.
+///
+/// The tag library would load the whole song into memory, and a long FLAC is
+/// larger than everything else MTUI holds. So it only makes the tags; the audio
+/// is copied piece by piece.
 fn embed(
-    path: &Path,
+    src: &Path,
+    dest: &Path,
+    format: Format,
     track: &Track,
-    genre: Option<&str>,
     jpeg: Option<&[u8]>,
     lyrics: Option<&Lyrics>,
 ) -> Result<()> {
-    let mut file = lofty::read_from_path(path)?;
-    let ty = file.primary_tag_type();
-    let mut tag = Tag::new(ty);
+    let mut audio = BufReader::new(fs::File::open(src)?);
+    let mut out = BufWriter::new(fs::File::create_new(dest)?);
+    let options = WriteOptions::default();
+    let mut head = Vec::new();
+    match format {
+        Format::M4a => {
+            Ilst::from(tag(TagType::Mp4Ilst, track, jpeg, lyrics)?).dump_to(&mut head, options)?;
+            m4a::write(&mut audio, &mut out, &head)?;
+        }
+        Format::Mp3 => {
+            let mut tag = Id3v2Tag::from(tag(TagType::Id3v2, track, jpeg, lyrics)?);
+            if let Some(words) = lyrics.filter(|words| !words.timed.is_empty()) {
+                tag.insert(synchronized(words)?);
+            }
+            tag.dump_to(&mut head, options)?;
+            out.write_all(&head)?;
+            std::io::copy(&mut audio, &mut out)?;
+        }
+        Format::Flac => {
+            let mut head = Cursor::new(flac_head(&mut audio)?);
+            VorbisComments::from(tag(TagType::VorbisComments, track, jpeg, lyrics)?).save_to(&mut head, options)?;
+            out.write_all(head.get_ref())?;
+            std::io::copy(&mut audio, &mut out)?;
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+
+/// Reads everything in front of the audio of a FLAC file.
+fn flac_head(audio: &mut impl Read) -> Result<Vec<u8>> {
+    let mut head = vec![0; 4];
+    audio.read_exact(&mut head)?;
+    ensure!(head == b"fLaC", "Unreadable FLAC file");
+    loop {
+        let mut block = [0; 4];
+        audio.read_exact(&mut block)?;
+        head.extend(block);
+        let size = u64::from(u32::from_be_bytes([0, block[1], block[2], block[3]]));
+        ensure!(audio.take(size).read_to_end(&mut head)? as u64 == size, "Unreadable FLAC file");
+        if block[0] & 0x80 != 0 {
+            return Ok(head);
+        }
+    }
+}
+
+fn tag(kind: TagType, track: &Track, jpeg: Option<&[u8]>, lyrics: Option<&Lyrics>) -> Result<Tag> {
+    let mut tag = Tag::new(kind);
     tag.set_title(track.title.clone());
     tag.set_artist(track.uploader.clone());
     if let Some(album) = &track.album {
         tag.set_album(album.clone());
-    }
-    if let Some(genre) = genre {
-        tag.set_genre(genre.to_owned());
     }
     tag.set_comment(format!("https://music.youtube.com/watch?v={}", track.id));
     if let Some(words) = lyrics {
@@ -486,49 +354,30 @@ fn embed(
         );
     }
     if let Some(jpg) = jpeg {
-        let mut pic = Picture::from_reader(&mut std::io::Cursor::new(jpg))?;
+        let mut pic = Picture::from_reader(&mut Cursor::new(jpg))?;
         pic.set_pic_type(PictureType::CoverFront);
         tag.push_picture(pic);
     }
-    // Keep timestamped text for LRC readers, and the native millisecond
-    // timeline for players that recognize ID3 synchronized lyrics.
-    if ty == lofty::tag::TagType::Id3v2
-        && let Some(words) = lyrics.filter(|s| !s.timed.is_empty())
-    {
-        use lofty::TextEncoding;
-        use lofty::id3::v2::{
-            BinaryFrame, Frame, FrameId, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame,
-            TimestampFormat,
-        };
-        let cues = words
-            .timed
-            .iter()
-            .map(|line| {
-                (
-                    line.start.as_millis().min(u32::MAX as u128) as u32,
-                    line.text.clone(),
-                )
-            })
-            .collect();
-        let synced = SynchronizedTextFrame::new(
-            TextEncoding::UTF8,
-            *b"und",
-            TimestampFormat::MS,
-            SyncTextContentType::Lyrics,
-            None,
-            cues,
-        );
-        let mut id3 = Id3v2Tag::from(tag);
-        id3.insert(Frame::Binary(BinaryFrame::new(
-            FrameId::new("SYLT")?,
-            synced.as_bytes()?,
-        )));
-        id3.save_to_path(path, WriteOptions::default())?;
-        return Ok(());
-    }
-    file.insert_tag(tag);
-    file.save_to_path(path, WriteOptions::default())?;
-    Ok(())
+    Ok(tag)
+}
+
+/// The native millisecond timeline for players that recognize ID3 synchronized
+/// lyrics, beside the timestamped text for LRC readers.
+fn synchronized(words: &Lyrics) -> Result<Frame<'static>> {
+    let cues = words
+        .timed
+        .iter()
+        .map(|line| (line.start.as_millis().min(u32::MAX as u128) as u32, line.text.clone()))
+        .collect();
+    let synced = SynchronizedTextFrame::new(
+        TextEncoding::UTF8,
+        *b"und",
+        TimestampFormat::MS,
+        SyncTextContentType::Lyrics,
+        None,
+        cues,
+    );
+    Ok(Frame::Binary(BinaryFrame::new(FrameId::new("SYLT")?, synced.as_bytes()?)))
 }
 
 pub(crate) fn read_media(path: &Path, edge: u32) -> (Option<cover::Cover>, Option<Lyrics>) {
@@ -561,7 +410,6 @@ fn publish(
     stage: &Path,
     track: &Track,
     format: Format,
-    genre: Option<&str>,
     jpeg: Option<&[u8]>,
     words: Option<&Lyrics>,
 ) -> Result<()> {
@@ -579,13 +427,13 @@ fn publish(
         .collect();
     let final_path = root.join(format!("MTUI - {title} [{}].{}", track.id, format.ext()));
     let output = stage.join(format!("tagged.{}", format.ext()));
-    let input = fs::read_dir(stage)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| path.file_stem().is_some_and(|stem| stem == "audio"))
-        .context("Downloaded audio is missing")?;
-    convert(&input, &output, format).context("Could not prepare the selected audio format")?;
-    embed(&output, track, genre, jpeg, words).context("Could not write audio metadata")?;
+    let mut input = stage.join(DOWNLOADED);
+    if format != Format::M4a {
+        let converted = stage.join(format!("audio.{}", format.ext()));
+        convert(&input, &converted, format).context("Could not prepare the selected audio format")?;
+        input = converted;
+    }
+    embed(&input, &output, format, track, jpeg, words).context("Could not write the song")?;
     let receipt = Receipt {
         track: track.clone(),
         audio: digest(&output)?,
@@ -624,168 +472,7 @@ impl std::fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
-/// Whether YouTube is limiting this computer, so trying again at once would
-/// only prolong it.
-fn refuses_everything(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    ["http error 429", "too many requests", "not a bot", "rate-limited"]
-        .iter()
-        .any(|needle| message.contains(needle))
-}
-
-fn should_retry_download(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    [
-        "timed out",
-        "timeout",
-        "connection reset",
-        "connection aborted",
-        "remote end closed",
-        "temporary failure",
-        "unable to download fragment",
-        "incomplete read",
-        "did not get any data blocks",
-        // A refused media URL; the next attempt extracts a fresh one.
-        "http error 403",
-        "http error 408",
-        "http error 500",
-        "http error 502",
-        "http error 503",
-        "http error 504",
-    ]
-    .iter()
-    .any(|needle| message.contains(needle))
-}
-
-fn fetch_audio(
-    yt: &YouTube,
-    root: &Path,
-    id: &str,
-    format: Format,
-    progress: &Progress,
-) -> Result<(tempfile::TempDir, Vec<u8>)> {
-    let formats = if format == Format::M4a {
-        "141/140/bestaudio[ext=m4a]"
-    } else {
-        "141/140/bestaudio[ext=m4a]/bestaudio"
-    };
-    let mut cmd = crate::source::command(yt.bin());
-    // Never add the user's cookies here: YouTube may suspend an account for
-    // downloading. Ignoring yt-dlp's own configuration keeps out any set there.
-    cmd.args([
-        "--ignore-config",
-        "--no-playlist",
-        "--no-overwrites",
-        "--progress",
-        "--newline",
-        "--progress-template",
-        "download:mtui-progress %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s",
-        "--no-js-runtimes",
-        "--socket-timeout",
-        "15",
-        "--retries",
-        "3",
-        "--fragment-retries",
-        "3",
-        "--abort-on-unavailable-fragments",
-        "--retry-sleep",
-        "http:linear=1::2",
-        "--retry-sleep",
-        "fragment:linear=1::2",
-        "--http-chunk-size",
-        "512K",
-        "-f",
-        formats,
-        "-o",
-        "audio.%(ext)s",
-        "--no-simulate",
-        "--print",
-        "%(title,track)j",
-        "--print",
-        "%(artist,uploader)j",
-        "--print",
-        "%(album)j",
-        "--print",
-        "%(genre)j",
-    ]);
-    if let Some(runtime) = yt.js_runtime() {
-        cmd.args(["--js-runtimes", runtime]);
-    }
-    cmd.arg(format!("https://www.youtube.com/watch?v={id}"))
-        .stdin(Stdio::null());
-    let mut forbidden = false;
-    for attempt in 1..=3 {
-        let stage = tempfile::Builder::new()
-            .prefix(super::leftovers::STAGE_PREFIX)
-            .tempdir_in(root)
-            .context("Could not create a temporary download folder")?;
-        // Use the same arguments but a fresh folder after a failed process.
-        if progress.cancelled() {
-            bail!("Download stopped");
-        }
-        progress.reset();
-        let mut attempt_cmd = crate::source::command(cmd.get_program());
-        attempt_cmd.args(cmd.get_args());
-        // Last resort after a 403: the mobile web client with the PO token
-        // provider. Never on earlier attempts, because a provider which cannot
-        // start makes yt-dlp fail the whole extraction.
-        let fallback = yt
-            .pot_plugin_dir()
-            .zip(yt.pot_server_home())
-            .filter(|_| forbidden && attempt == 3);
-        if let Some((plugin_dir, server_home)) = fallback {
-            attempt_cmd
-                .args(["--plugin-dirs", plugin_dir, "--extractor-args"])
-                .arg(format!("youtubepot-bgutilscript:server_home={server_home}"))
-                .args(["--extractor-args", "youtube:player_client=mweb"]);
-        }
-        attempt_cmd.arg("--paths").arg(stage.path());
-        let (status, stdout, stderr) =
-            run_with_progress(attempt_cmd, progress).context("Could not start yt-dlp")?;
-        if progress.cancelled() {
-            bail!("Download stopped");
-        }
-        if status.success() {
-            return Ok((stage, stdout));
-        }
-        let mut detail = stderr
-            .lines()
-            .rev()
-            .find(|line| line.starts_with("ERROR:"))
-            .or_else(|| stderr.lines().next_back())
-            .map(crate::runtime::diagnostics::safe_message)
-            .filter(|line| !line.is_empty())
-            .unwrap_or_else(|| format!("yt-dlp exited with {status}"));
-        // The fallback's own trouble should not hide why it was needed.
-        if fallback.is_some() {
-            detail = format!("HTTP Error 403: Forbidden, and the fallback failed: {detail}");
-        }
-        if stderr.to_ascii_lowercase().contains("no space left") {
-            return Err(DiskFull.into());
-        }
-        if refuses_everything(&stderr) {
-            return Err(Refused { everything: true, detail }.into());
-        }
-        forbidden |= stderr.to_ascii_lowercase().contains("http error 403");
-        if attempt == 3 || !should_retry_download(&stderr) {
-            if forbidden {
-                return Err(Refused { everything: false, detail }.into());
-            }
-            bail!("{detail}");
-        }
-        // In short steps, so a stop request does not wait for the next attempt.
-        for _ in 0..20 * attempt {
-            if progress.cancelled() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    unreachable!("the final attempt always returns")
-}
-
 pub(crate) fn download(
-    yt: &YouTube,
     mut track: Track,
     format: Format,
     progress: &Progress,
@@ -799,23 +486,11 @@ pub(crate) fn download(
         return Ok("Already downloaded".into());
     }
     ensure_room(&root, &track, format)?;
-    let (stage, stdout) = fetch_audio(yt, &root, &id, format, progress)?;
-    let output = String::from_utf8_lossy(&stdout);
-    let mut fields = output.lines().map(|s| {
-        serde_json::from_str::<String>(s)
-            .ok()
-            .filter(|v| v != "NA" && !v.is_empty())
-    });
-    let (title, artist, album) = (
-        fields.next().flatten(),
-        fields.next().flatten(),
-        fields.next().flatten(),
-    );
-    let genre = fields.next().flatten();
-    let genre = genre
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty() && *v != "NA");
+    let stage = tempfile::Builder::new()
+        .prefix(super::leftovers::STAGE_PREFIX)
+        .tempdir_in(&root)
+        .context("Could not create a temporary download folder")?;
+    fetch::song(&id, &stage.path().join(DOWNLOADED), progress)?;
     let http = Http::signed_out().ok();
     let watch = http.as_ref().and_then(|h| watch::fetch(h, &id).ok());
     if let Some(t) = watch
@@ -830,12 +505,8 @@ pub(crate) fn download(
         track.album = t.album.clone().or(track.album);
     }
     if track.title.is_empty() {
-        track.title = title.unwrap_or_else(|| id.clone());
+        track.title.clone_from(&id);
     }
-    if track.uploader.is_empty() {
-        track.uploader = artist.unwrap_or_default();
-    }
-    track.album = track.album.or(album);
     let query = lrclib::Query::new(
         &track.uploader,
         &track.title,
@@ -856,7 +527,6 @@ pub(crate) fn download(
         stage.path(),
         &track,
         format,
-        genre,
         img.as_deref(),
         words.as_ref(),
     )?;
@@ -869,120 +539,11 @@ mod tests {
     use crate::source::youtube::watch::TimedLine;
 
     #[test]
-    fn progress_lines_report_a_fraction_and_speed() {
-        assert_eq!(
-            parse_progress(" 500 1000 NA 2048.7"),
-            (Some(0.5), Some(2048))
-        );
-        assert_eq!(parse_progress("250 NA 1000 NA"), (Some(0.25), None));
-        assert_eq!(parse_progress("NA NA NA NA"), (None, None));
-        assert_eq!(parse_progress("2000 1000 NA NA").0, Some(1.0));
-        assert_eq!(parse_progress("10 0 NA NA").0, None);
-    }
-
-    #[test]
     fn a_stop_request_survives_a_retry_reset() {
         let progress = Progress::default();
         progress.cancel();
         progress.reset();
         assert!(progress.cancelled());
-    }
-
-    /// Cancels as soon as progress shows, and returns how long the end took.
-    fn cancel_once_running(cmd: Command) -> Duration {
-        let progress = Progress::default();
-        let stopper = progress.clone();
-        let cancelled = std::thread::spawn(move || {
-            while stopper.fraction().is_none() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            stopper.cancel();
-            std::time::Instant::now()
-        });
-        let (status, _, _) = run_with_progress(cmd, &progress).unwrap();
-        assert!(!status.success());
-        cancelled.join().unwrap().elapsed()
-    }
-
-    #[test]
-    fn stopping_ends_the_processes_yt_dlp_started_too() {
-        // Like yt-dlp's launcher, the outer process only waits for an inner one
-        // which does the work and holds the pipes.
-        #[cfg(windows)]
-        let cmd = {
-            let mut cmd = Command::new("cmd");
-            cmd.args(["/D", "/C", "echo mtui-progress 10 100 NA 5& ping -n 30 127.0.0.1"]);
-            cmd
-        };
-        #[cfg(unix)]
-        let cmd = {
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", "echo mtui-progress 10 100 NA 5; sleep 30; true"]);
-            cmd
-        };
-        assert!(cancel_once_running(cmd) < Duration::from_secs(5));
-    }
-
-    #[test]
-    #[ignore = "Starts downloading the public test video with the yt-dlp named by MTUI_YTDLP_SAMPLE"]
-    fn stopping_ends_a_real_yt_dlp_download() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut cmd = Command::new(std::env::var_os("MTUI_YTDLP_SAMPLE").unwrap());
-        cmd.args([
-            "--ignore-config", "--quiet", "--progress", "--newline", "--limit-rate", "50K",
-            "--progress-template",
-            "download:mtui-progress %(progress.downloaded_bytes)s %(progress.total_bytes)s NA NA",
-            "-f", "140", "-o", "audio.%(ext)s", "--paths",
-        ])
-        .arg(folder.path())
-        .arg("https://www.youtube.com/watch?v=aqz-KE-bpKQ");
-        assert!(cancel_once_running(cmd) < Duration::from_secs(5));
-        // Windows refuses this while any process still has the file open.
-        folder.close().unwrap();
-    }
-
-    #[test]
-    fn only_tagged_lines_are_taken_as_progress() {
-        let progress = Progress::default();
-        assert!(progress.fraction().is_none());
-        assert!(!progress.take("\"Some Title\""));
-        assert!(progress.take("mtui-progress 300 1000 NA 4096"));
-        assert_eq!(progress.fraction(), Some(0.3));
-        assert_eq!(progress.speed(), Some(4096));
-        progress.reset();
-        assert!(progress.fraction().is_none());
-    }
-
-    #[test]
-    fn a_block_is_told_apart_from_a_broken_song() {
-        for line in [
-            "ERROR: unable to download video data: HTTP Error 429: Too Many Requests",
-            "ERROR: [youtube] x: Sign in to confirm you\u{2019}re not a bot. Use --cookies",
-            "ERROR: This content isn't available, try again later. The current session has been rate-limited by YouTube",
-        ] {
-            assert!(refuses_everything(line), "{line}");
-            assert!(!should_retry_download(line), "{line}");
-        }
-        for line in [
-            "ERROR: Private video",
-            "ERROR: Sign in to confirm your age",
-            "ERROR: unable to download video data: HTTP Error 403: Forbidden",
-        ] {
-            assert!(!refuses_everything(line), "{line}");
-        }
-    }
-
-    #[test]
-    fn only_temporary_download_failures_restart_the_transfer() {
-        assert!(should_retry_download(
-            "ERROR: HTTP Error 503: Service Unavailable"
-        ));
-        assert!(should_retry_download("ERROR: Connection reset by peer"));
-        assert!(should_retry_download(
-            "ERROR: unable to download video data: HTTP Error 403: Forbidden"
-        ));
-        assert!(!should_retry_download("ERROR: Private video"));
-        assert!(!should_retry_download("ERROR: No space left on device"));
     }
 
     #[test]
@@ -999,11 +560,20 @@ mod tests {
         assert_eq!(parsed[0].start, Duration::from_millis(63125));
     }
 
-    #[test]
-    #[ignore = "Needs a complete M4A, a JPEG and FFmpeg. Uses isolated temporary folders."]
-    fn embedded_metadata_roundtrip() {
-        let sample = std::env::var_os("MTUI_TAG_SAMPLE").unwrap();
-        let image = fs::read(std::env::var_os("MTUI_TAG_IMAGE").unwrap()).unwrap();
+    /// A second of silence for each `seconds`, as playlists deliver it.
+    fn silence(seconds: usize) -> Vec<u8> {
+        const FRAME: [u8; 16] = [
+            0xff, 0xf1, 0x50, 0x80, 0x02, 0x1f, 0xfc, 0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23, 0x80,
+        ];
+        FRAME.repeat(43 * seconds)
+    }
+
+    /// A JPEG header describing one color pixel.
+    const JPEG: [u8; 23] = [
+        0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9,
+    ];
+
+    fn check(format: Format, seconds: usize, audio: &[u8], image: &[u8]) {
         let track = Track {
             id: "aqz-KE-bpKQ".into(),
             title: "Thử nghiệm".into(),
@@ -1015,60 +585,65 @@ mod tests {
         };
         let lyrics = Lyrics::from_timed(
             vec![
-                TimedLine {
-                    text: "Xin chào".into(),
-                    start: Duration::from_millis(1350),
-                },
-                TimedLine {
-                    text: "One two".into(),
-                    start: Duration::from_millis(65250),
-                },
+                TimedLine { text: "Xin chào".into(), start: Duration::from_millis(1350) },
+                TimedLine { text: "One two".into(), start: Duration::from_millis(65250) },
             ],
             None,
         );
+        let root = tempfile::tempdir().unwrap();
+        let stage = tempfile::tempdir_in(root.path()).unwrap();
+        fs::write(stage.path().join(DOWNLOADED), audio).unwrap();
+        publish(root.path(), stage.path(), &track, format, Some(image), Some(&lyrics)).unwrap();
+        drop(stage);
+        let lib = scan_at(root.path()).unwrap();
+        let entry = &lib.saved[&track.id];
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+
+        let file = lofty::read_from_path(&entry.path).unwrap();
+        let tag = file.primary_tag().unwrap();
+        assert_eq!(tag.title().as_deref(), Some("Thử nghiệm"));
+        assert_eq!(tag.artist().as_deref(), Some("Artist"));
+        assert_eq!(tag.album().as_deref(), Some("Record"));
+        assert_eq!(tag.pictures()[0].data(), image);
+        let length = file.properties().duration().as_secs_f64();
+        assert!((length - seconds as f64).abs() < 0.2, "{format:?} lasts {length} s");
+        if format == Format::Mp3 {
+            assert!(fs::read(&entry.path).unwrap().windows(4).any(|w| w == b"SYLT"));
+        }
+        let (_, words) = read_media(&entry.path, 128);
+        let words = words.unwrap();
+        assert_eq!(words.timed[0].text, "Xin chào");
+        assert_eq!(words.timed[1].start, lyrics.timed[1].start);
+
+        // Everything is there, and playback can start in the middle.
+        let open = || crate::player::decode_saved(fs::File::open(&entry.path).unwrap()).unwrap();
+        let samples = open().count() as f64 / 2.0 / 44_100.0;
+        assert!((samples - seconds as f64).abs() < 0.2, "{format:?} plays {samples} s");
+        let mut middle = open();
+        middle.try_seek(Duration::from_secs(seconds as u64 / 2)).unwrap();
+        assert!((middle.count() as f64 / 2.0 / 44_100.0 - seconds as f64 / 2.0).abs() < 0.5);
+
+        let copy = root.path().join("keep.m4a");
+        fs::write(&copy, b"personal").unwrap();
+        remove(entry).unwrap();
+        assert!(!entry.path.exists() && copy.exists());
+    }
+
+    #[test]
+    fn a_song_is_saved_with_its_tags_and_plays_back() {
         for format in [Format::M4a, Format::Mp3, Format::Flac] {
-            let root = tempfile::tempdir().unwrap();
-            let stage = tempfile::tempdir_in(root.path()).unwrap();
-            fs::copy(&sample, stage.path().join("audio.m4a")).unwrap();
-            publish(
-                root.path(),
-                stage.path(),
-                &track,
-                format,
-                Some("Indie Pop"),
-                Some(&image),
-                Some(&lyrics),
-            )
-            .unwrap();
-            drop(stage);
-            let lib = scan_at(root.path()).unwrap();
-            let e = &lib.saved[&track.id];
-            println!("{} {} bytes", format.ext(), e.bytes);
-            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-            if format == Format::Mp3 {
-                let mut head = vec![0; 32768];
-                use std::io::Read;
-                fs::File::open(&e.path)
-                    .unwrap()
-                    .read_exact(&mut head)
-                    .unwrap();
-                assert!(head.windows(4).any(|w| w == b"SYLT"));
-            }
-            let f = lofty::read_from_path(&e.path).unwrap();
-            let tag = f.primary_tag().unwrap();
-            assert_eq!(tag.title().as_deref(), Some("Thử nghiệm"));
-            assert_eq!(tag.artist().as_deref(), Some("Artist"));
-            assert_eq!(tag.album().as_deref(), Some("Record"));
-            assert_eq!(tag.genre().as_deref(), Some("Indie Pop"));
-            let (art, l) = read_media(&e.path, 128);
-            assert!(art.is_some(), "missing cover {format:?}");
-            let words = l.unwrap();
-            assert_eq!(words.timed[0].text, "Xin chào");
-            assert_eq!(words.timed[1].start, lyrics.timed[1].start);
-            let copy = root.path().join("keep.m4a");
-            fs::write(&copy, b"personal").unwrap();
-            remove(e).unwrap();
-            assert!(!e.path.exists() && copy.exists());
+            check(format, 20, &silence(20), &JPEG);
+        }
+    }
+
+    #[test]
+    fn damaged_audio_is_never_saved() {
+        let mut damaged = silence(1);
+        damaged[16 * 5] = 0;
+        let cut = silence(1)[..16 * 4 + 9].to_vec();
+        for audio in [damaged, cut, Vec::new()] {
+            let mut out = Cursor::new(Vec::new());
+            assert!(m4a::write(&mut audio.as_slice(), &mut out, &[]).is_err());
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Bounded AAC decoding, including YouTube's combined video/audio MP4 fallback.
+//! Bounded AAC decoding: YouTube's HLS segments, MP4 streams and local files.
 //!
 //! Rodio's MP4 adapter filters video packets only during initialization and
 //! derives audio duration from the default (possibly video) track. Its 64 KiB
@@ -22,6 +22,7 @@ use symphonia::core::probe::Hint;
 use super::backend::AudioStream;
 
 const PACKET_CACHE_BYTES: usize = 2 * 1024 * 1024;
+const SEGMENT_CACHE_BYTES: usize = 64 * 1024;
 const MAX_BAD_PACKETS: usize = 128;
 
 struct StreamingReader(AudioStream);
@@ -53,6 +54,8 @@ pub struct AacDecoder {
     codec: Box<dyn Decoder>,
     track_id: u32,
     total: Option<Duration>,
+    /// Where in the song the first decoded sample belongs.
+    start: Duration,
     channels: ChannelCount,
     sample_rate: SampleRate,
     samples: Vec<f32>,
@@ -77,22 +80,33 @@ fn audio_duration(track: &Track) -> Option<Duration> {
 
 impl AacDecoder {
     pub fn open(stream: AudioStream) -> Result<Self> {
-        Self::decode(Box::new(StreamingReader(stream)), false)
+        Self::decode(Box::new(StreamingReader(stream)), false, PACKET_CACHE_BYTES, "m4a")
+    }
+
+    /// Bare AAC frames, already in order: nothing to search back for.
+    pub(super) fn segments(opened: super::hls::Opened) -> Result<Self> {
+        let mut decoder = Self::decode(Box::new(opened.segments), false, SEGMENT_CACHE_BYTES, "aac")?;
+        decoder.start = opened.start;
+        decoder.total = opened.total;
+        Ok(decoder)
+    }
+
+    pub(super) fn frames(file: std::fs::File) -> Result<Self> {
+        Self::decode(Box::new(file), false, SEGMENT_CACHE_BYTES, "aac")
     }
 
     pub(super) fn local(file: std::fs::File) -> Result<Self> {
-        Self::decode(Box::new(file), true)
+        Self::decode(Box::new(file), true, PACKET_CACHE_BYTES, "")
     }
 
-    fn decode(input: Box<dyn MediaSource>, local: bool) -> Result<Self> {
-        let source = MediaSourceStream::new(
-            input,
-            MediaSourceStreamOptions {
-                buffer_len: PACKET_CACHE_BYTES,
-            },
-        );
+    pub(super) fn start(&self) -> Duration {
+        self.start
+    }
+
+    fn decode(input: Box<dyn MediaSource>, local: bool, buffer_len: usize, kind: &str) -> Result<Self> {
+        let source = MediaSourceStream::new(input, MediaSourceStreamOptions { buffer_len });
         let mut hint = Hint::new();
-        if !local { hint.with_extension("m4a"); }
+        if !local { hint.with_extension(kind); }
         let format = symphonia::default::get_probe()
             .format(
                 &hint,
@@ -111,6 +125,7 @@ impl AacDecoder {
         let mut decoder = Self {
             track_id: track.id,
             total: audio_duration(track),
+            start: Duration::ZERO,
             channels: ChannelCount::new(2).unwrap(),
             sample_rate: SampleRate::new(44100).unwrap(),
             format,

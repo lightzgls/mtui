@@ -66,8 +66,7 @@ fn compare_foreground_frame_work() {
                     position,
                     volume: 0.8,
                     title: "Song 0".into(),
-                    error: None,
-                };
+                    error: None, live: false };
                 let changed = app.poll_source();
                 app.tick_playback();
                 app.tick_page();

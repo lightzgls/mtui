@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
-use crate::player::Command;
 use crate::source::youtube::watch::Watch;
 use crate::source::worker::Response;
 
@@ -44,8 +43,7 @@ impl App {
             self.apply(response);
         }
         self.poll_player();
-        self.tick_session();
-        changed
+        changed | self.tick_session()
     }
 
 
@@ -53,8 +51,7 @@ impl App {
         let session_generation = match &response {
             Response::Library { generation, .. } => Some(*generation),
             Response::CookiesImported { generation, .. }
-            | Response::MusicSignInFailed { generation, .. }
-            | Response::SessionRenewed { generation, .. } => Some(*generation),
+            | Response::MusicSignInFailed { generation, .. } => Some(*generation),
             _ => None,
         };
         if session_generation.is_some_and(|generation| generation != self.source.session_generation()) {
@@ -113,7 +110,6 @@ impl App {
             Response::HomeFailed { generation } => self.receive_home_failure(generation),
             Response::HomeMore { generation, shelves } => self.extend_home(generation, shelves),
             Response::CookiesImported { browser, .. } => self.apply_session_import(browser),
-            Response::SessionRenewed { result, .. } => self.apply_session_renewal(result),
             Response::MusicSignInFailed { message, .. } => self.apply_sign_in_failure(message),
             Response::Browsed {
                 title,
@@ -168,28 +164,7 @@ impl App {
                 self.apply_artist_songs(request_id, &browse_id, *page);
             }
             Response::Resolved { id, title, stream } => self.apply_resolved(&id, title, stream),
-            Response::Replacement { id, stream } => {
-                if self.playback.listening_track().is_some_and(|track| track.id == id)
-                    && let Ok(stream) = stream
-                {
-                    let command = match self.playback.take_recovery(&id) {
-                        Some(from) => {
-                            self.status.clear();
-                            Command::Resume {
-                                url: stream.url,
-                                format: stream.format,
-                                from,
-                            }
-                        }
-                        None => Command::ArmReplacement {
-                            id,
-                            url: stream.url,
-                            format: stream.format,
-                        },
-                    };
-                    let _ = self.player.send(command);
-                }
-            }
+            Response::Prepared { id, stream } => self.apply_prepared(&id, stream),
             Response::Watch { video_id, watch } => self.apply_watch(&video_id, *watch),
             Response::MoreQueue { epoch, page } => self.apply_more_queue(epoch, page),
             Response::Lyrics { video_id, lyrics } => {

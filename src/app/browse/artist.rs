@@ -319,7 +319,7 @@ impl App {
             KeyCode::Char('B') => self.background(),
             KeyCode::Char('D') => self.toggle_presence(),
             KeyCode::Char('S') => self.open_settings(),
-            KeyCode::Char('M') => self.begin_music_sign_in(false),
+            KeyCode::Char('M') => self.begin_music_sign_in(),
             KeyCode::Char(' ') => self.toggle_pause(),
             KeyCode::Char('m') => self.toggle_mute(),
             KeyCode::Char('+') | KeyCode::Char('=') => self.nudge_volume(VOLUME_STEP),

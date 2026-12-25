@@ -24,7 +24,6 @@ pub enum MenuPage {
     PlayerActions,
     Format,
     ManageDownload,
-    Converter,
 }
 
 impl MenuPage {
@@ -32,7 +31,6 @@ impl MenuPage {
         match self {
             Self::Format => "Download format",
             Self::ManageDownload => "Manage download",
-            Self::Converter => "Install FFmpeg",
             Self::Root => "Menu",
             Self::Account => "Account",
             Self::Help => "Keyboard shortcuts",
@@ -145,7 +143,7 @@ impl MenuItem {
             SharePlaying => Icon::Share,
             SavePlaying => Icon::Playlist,
             Dismiss | RemoveDownload | CancelDownloads | RetryFailedDownloads | StopDownloads | ToggleDownloadPause | StartDownload(_) => return None,
-            DownloadPlaying | DownloadSelection | DownloadCollection | OpenDownloads | InstallConverter => Icon::Download,
+            DownloadPlaying | DownloadSelection | DownloadCollection | OpenDownloads => Icon::Download,
             FilterHistory => Icon::Search,
             OfflineMusic => Icon::Library,
             ChooseOutput => Icon::Output,
@@ -250,7 +248,6 @@ pub(in crate::app) enum MenuAction {
     Dismiss,
     RemoveDownload,
     StartDownload(crate::source::local::Format),
-    InstallConverter,
     DownloadSelection,
     DownloadCollection,
     CancelDownloads,
@@ -368,9 +365,11 @@ pub(crate) fn keyboard_help_items() -> Vec<MenuItem> {
     ]
 }
 
-pub(crate) fn account_menu_items(connected: bool, signing_in: bool) -> Vec<MenuItem> {
+pub(crate) fn account_menu_items(connected: bool, expired: bool, signing_in: bool) -> Vec<MenuItem> {
     let mut items = vec![MenuItem::action(
-        if connected {
+        if connected && expired {
+            "Sign in to YouTube Music again"
+        } else if connected {
             "Refresh YouTube Music session"
         } else {
             "Connect YouTube Music"
@@ -433,7 +432,7 @@ impl App {
 
     pub(in crate::app) fn account_menu_items(&self) -> Vec<MenuItem> {
         let connected = config::Cookies::available().ok().flatten().is_some();
-        account_menu_items(connected, self.session_pending())
+        account_menu_items(connected, self.session.expired, self.session_pending())
     }
 
 
@@ -808,7 +807,7 @@ impl App {
         if !self.overlay.is_open() {
             let items = self.items_for_menu(page);
             let mut menu = Menu::new(page, items);
-            if matches!(page,MenuPage::Format|MenuPage::ManageDownload|MenuPage::Converter) { menu.selected = menu.items.iter().position(|item|item.enabled).unwrap_or(0); }
+            if matches!(page,MenuPage::Format|MenuPage::ManageDownload) { menu.selected = menu.items.iter().position(|item|item.enabled).unwrap_or(0); }
             self.menu = Some(menu);
         }
     }
@@ -818,7 +817,6 @@ impl App {
         match page {
             MenuPage::Format => self.download_items(false),
             MenuPage::ManageDownload => self.download_items(true),
-            MenuPage::Converter => self.converter_items(),
             MenuPage::Root => self.root_menu_items(),
             MenuPage::Account => self.account_menu_items(),
             MenuPage::Help => self.help_menu_items(),
@@ -947,7 +945,7 @@ impl App {
             }
             MenuAction::OpenHelp => self.open_menu(MenuPage::Help),
             MenuAction::CopyDiagnostics => {
-                let report = crate::runtime::diagnostics::report(self.session.last_renewal);
+                let report = crate::runtime::diagnostics::report();
                 let notice = crate::desktop::clipboard::copy_diagnostics(&report)
                     .unwrap_or("Could not copy. Select the report to copy it.");
                 self.overlay = Overlay::Message {
@@ -957,7 +955,7 @@ impl App {
             #[cfg(windows)]
             MenuAction::Background => self.background(),
             MenuAction::Quit => self.should_quit = true,
-            MenuAction::ConnectMusic => self.begin_music_sign_in(false),
+            MenuAction::ConnectMusic => self.begin_music_sign_in(),
             MenuAction::LogOutMusic => self.log_out_music(),
             MenuAction::OpenHomeSelection => self.open_card(),
             MenuAction::StartHomeRadio => self.start_home_radio(),
@@ -997,7 +995,6 @@ impl App {
             MenuAction::Dismiss => self.downloads.chosen = None,
             MenuAction::RemoveDownload => self.remove_download(),
             MenuAction::StartDownload(format) => self.start_download(format),
-            MenuAction::InstallConverter => self.install_converter(),
             MenuAction::DownloadCollection => self.download_collection(),
             MenuAction::CancelDownloads => self.cancel_downloads(),
             MenuAction::OpenDownloads => self.open_downloads(),

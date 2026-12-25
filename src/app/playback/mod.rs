@@ -44,9 +44,14 @@ pub(super) const QUEUE_LOW: usize = 5;
 
 /// Time left in a song at which the next one's stream is prepared.
 ///
-/// Finding a complete stream usually takes 4 to 13 seconds and is given up after
-/// about 30. Asking only near the end keeps skipped songs from costing anything.
+/// Far more than it takes, so that a slow connection is still in time. Asking
+/// only near the end keeps skipped songs from costing anything.
 const PREPARE_NEXT: Duration = Duration::from_secs(45);
+
+/// Around the end of a song the program looks this often whether it is over, so
+/// that the next one follows without a pause.
+const ENDING_TICK: Duration = Duration::from_millis(10);
+const ENDING: Duration = Duration::from_secs(2);
 
 /// Failed top-ups in a row before the queue stops asking.
 ///
@@ -75,15 +80,20 @@ pub(super) fn mute_transition(muted: bool, current: f32, remembered: f32) -> (f3
 }
 
 const AGE_RESTRICTED: &str = "this song is age-restricted and could not be played";
+const AGE_NEEDS_SIGN_IN: &str = "age-restricted song: press M to sign in";
 
 pub(super) fn playback_failure_summary(why: &str) -> &'static str {
     let why = why.to_ascii_lowercase();
-    // yt-dlp words both of these as "Sign in to confirm ...". It does not have
-    // the account, so signing in again would change nothing.
-    if why.contains("confirm your age") {
+    // YouTube words both of these as "Sign in to confirm ...". Songs are looked
+    // up without the account, so signing in again would change nothing.
+    if why.contains(crate::source::worker::AGE_NEEDS_ACCOUNT) {
+        AGE_NEEDS_SIGN_IN
+    } else if why.contains("confirm your age") || why.contains("age-restricted") {
         AGE_RESTRICTED
     } else if why.contains("not a bot") {
         "YouTube refused this song for now"
+    } else if why.contains("premium") {
+        "this song is only for YouTube Premium members"
     } else if ["sign in", "login", "cookie", "authentication", "http 401", "http 403"]
         .iter()
         .any(|needle| why.contains(needle))
@@ -145,11 +155,20 @@ impl App {
     }
 
 
+    /// How long the main loop may wait before looking at the player again.
+    pub fn tick(&self, relaxed: Duration) -> Duration {
+        let snap = self.snapshot();
+        let ending = snap.state == PlayState::Playing
+            && self.now.as_ref().and_then(|now| now.duration).is_some_and(|total| snap.position + ENDING >= total);
+        if ending { ENDING_TICK } else { relaxed }
+    }
+
+
     /// Answers what the player thread cannot do for itself.
     ///
     /// It owns the decoder and the output device and nothing else on purpose --
-    /// resolving a URL means yt-dlp, a cache and a network client, none of
-    /// which belong on the thread feeding the speakers. So when a stream dies
+    /// resolving a URL means a cache and a network client, neither of which
+    /// belongs on the thread feeding the speakers. So when a stream dies
     /// and needs a new one, it asks here.
     pub(super) fn poll_player(&mut self) {
         while let Some(event) = self.player.poll_event() {
@@ -323,6 +342,15 @@ impl App {
     }
 
 
+    /// Has the player fetch the beginning of the song that plays next.
+    pub(super) fn apply_prepared(&mut self, id: &str, stream: StreamUrl) {
+        let url = stream.url.clone();
+        if self.playback.keep_prepared(id, stream) {
+            let _ = self.player.send(Command::Prepare { url });
+        }
+    }
+
+
     /// Asks for the next page of the queue, if one is wanted.
     ///
     /// Called on every play and whenever a queue arrives, and cheap to call
@@ -464,6 +492,7 @@ impl App {
         let disk_key = saved.map(|entry|entry.key.clone());
         let track = saved.map(|entry|entry.track.clone()).unwrap_or(track);
         let report_scope = if disk_key.is_some() || track.id.starts_with("local:") { None } else { crate::runtime::config::Cookies::active_report_scope() };
+        let prepared = self.playback.take_prepared(&track.id).filter(|_| !bypass_cache);
         self.playback.begin_track(&track, auto, report_scope);
         self.status = "Loading audio…".into();
 
@@ -558,16 +587,17 @@ impl App {
         self.now = Some(page);
 
         // Playback tracks its pending resolve separately from page navigation.
-        let request = Request::Resolve {
+        if let Some(stream) = prepared {
+            self.apply_resolved(&track.id, track.label(), Ok(stream));
+        } else if self.source.send(Request::Resolve {
             id: track.id.clone(),
             // Keep resolver/player metadata attached to the selected track.
             title: track.label(),
             // A track the user chose. The cache is exactly what should answer
             // it when it can -- that is the difference between pressing Enter
-            // on a replay and waiting three seconds for yt-dlp again.
+            // on a replay and looking the song up again.
             bypass_cache,
-        };
-        if self.source.send(request).is_err() {
+        }).is_err() {
             self.playback.cancel_loading();
             let _ = self.player.send(Command::Stop);
             self.playback.fail("playback service is unavailable".to_string());
@@ -931,8 +961,8 @@ impl App {
         use crate::runtime::diagnostics;
         diagnostics::error("playback", why);
         let mut summary = playback_failure_summary(why);
-        if summary == AGE_RESTRICTED && !self.source.account_fallback() {
-            summary = "age-restricted song: see \"Use my account for blocked songs\" in Settings";
+        if summary == AGE_RESTRICTED && !self.source.age_restricted_songs() {
+            summary = "age-restricted song: see \"Play age-restricted songs\" in Settings";
         }
         diagnostics::note_playback_failure(summary);
         let summary = summary.to_string();
@@ -1030,7 +1060,7 @@ impl App {
             KeyCode::Char('-') | KeyCode::Char('_') => self.nudge_volume(-VOLUME_STEP),
             KeyCode::Right => self.seek_relative(5),
             KeyCode::Left => self.seek_relative(-5),
-            KeyCode::Char('M') => self.begin_music_sign_in(false),
+            KeyCode::Char('M') => self.begin_music_sign_in(),
             KeyCode::Char('B') => self.background(),
             KeyCode::Char('D') => self.toggle_presence(),
             KeyCode::Char('S') => self.open_settings(),
@@ -1259,6 +1289,10 @@ impl App {
     pub(super) fn seek_relative(&mut self, secs: i64) {
         let snap = self.snapshot();
         if snap.state == PlayState::Idle {
+            return;
+        }
+        if snap.live {
+            self.status = "You cannot skip within a live stream".into();
             return;
         }
         let target = if secs >= 0 {

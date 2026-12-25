@@ -14,7 +14,18 @@ A lightweight YouTube Music player with cover art, lyrics, playlists, and contro
 - **More than a track list.** Browse Home, build a queue, and follow lyrics alongside cover art that sets the player's colors.
 - **Easy to try.** Prebuilt Windows and Linux downloads include sign-in; no Rust setup needed. Search and playback work without signing in.
 
-First launch needs an internet connection to download playback tools. MTUI is an independent project, unaffiliated with YouTube or Google.
+> [!WARNING]
+> **Disclaimer**
+>
+> **Unofficial.** MTUI is an independent personal project. Google and YouTube did not make, approve, or sponsor it, and have no connection to it or its contributors.
+>
+> **Your account.** Signing in is optional. YouTube's terms restrict unofficial apps, and it may limit or ban accounts used with them. Signing in, and playing age-restricted songs with your account, is your own decision and risk. MTUI never uses your account for downloads.
+>
+> **Your responsibility.** Follow YouTube's terms and the copyright law where you live, and save only music you are allowed to save.
+>
+> **Trademarks.** Google, YouTube, and YouTube Music are trademarks of Google LLC. They are named here only to say what MTUI works with.
+>
+> **No warranty.** MTUI comes as it is, without any warranty. As far as the law allows, its contributors are not liable for damage or loss from using it, including lost accounts. See the [license](LICENSE).
 
 ## Preview
 
@@ -46,7 +57,7 @@ First launch needs an internet connection to download playback tools. MTUI is an
 
 - Search songs, artists, albums, playlists, and videos; browse personalized Home and saved playlists.
 - Expand an artist's Top songs or play the full available list; follow linked artist names from playlists, Library, and Related.
-- Native AAC playback, queue management, seeking, shuffle, repeat, and audio output selection.
+- Native AAC playback, live streams, queue management, seeking, shuffle, repeat, and audio output selection.
 - Like songs, share links, save to playlists, and sync listening history with your signed-in account.
 - Lyrics, including synced lyrics when available, plus comments and related music.
 - Solid colors drawn from the cover, pixel or ASCII artwork, and keyboard and mouse navigation.
@@ -67,17 +78,17 @@ curl -fsSL https://github.com/lightzgls/mtui/releases/latest/download/install.sh
 
 The installer detects Debian/Ubuntu, Fedora, Arch, and openSUSE, verifies the download, and installs both the player and sign-in helper. Only missing system libraries need `sudo`; no Rust or compiler is needed. MTUI is installed for your user so in-app updates need no root access. Prebuilt Linux releases require glibc 2.34+; ARM and Alpine/musl need separate builds. A `.deb` and manual archive are also available. See the [Linux installation guide](docs/usage.md#installation), including how to inspect the script before running it.
 
-After installing, open a new terminal and type **`mtui`**. To uninstall, close MTUI and run **`mtui-uninstall`**. This removes the app and **all MTUI data**, including settings, saved sign-in sessions, history, logs, caches, and downloaded playback tools.
+After installing, open a new terminal and type **`mtui`**. To uninstall, close MTUI and run **`mtui-uninstall`**. This removes the app and **all MTUI data**, including settings, saved sign-in sessions, history, logs, caches, and downloaded tools.
 
 MTUI updates itself: it downloads new versions in the background and installs them when you close it. Turn this off with **Settings → Automatic updates**, or open **Settings → Updates** to install a newer version at once. This works on Windows and writable Linux installations, independently of the Linux distribution. System-managed Linux packages still use their package manager. Settings label their platform support; tray controls remain Windows-only. See the [settings support table](docs/usage.md#settings-support) and [upgrade instructions](docs/usage.md#installation) for older Linux copies.
 
-On first launch, MTUI downloads missing playback tools: yt-dlp, a supported JavaScript runtime, and the bgutil PO-token provider. FFmpeg is only needed for MP3 and FLAC downloads, and MTUI offers to install it (up to 30 MB) the first time you choose one. Setup needs an internet connection. Sign-in uses Microsoft Edge WebView2 on Windows and WebKitGTK on Linux; playback runs without a browser window.
-
-Measurements from v0.11.4: a fresh Windows 11 setup downloads about **90 MB** including playback tools. Ubuntu 24.04 Desktop needs about **103 MB** via `.deb` or **104 MB** via curl, including sign-in. Minimal systems and other distributions may need additional system libraries. See [download measurements and exclusions](docs/usage.md#first-launch-downloads).
+Playing and saving music, including as MP3 or FLAC, need nothing besides MTUI. Sign-in uses Microsoft Edge WebView2 on Windows and WebKitGTK on Linux; playback runs without a browser window. Minimal Linux systems may need additional system libraries.
 
 Search and playback work without an account. Press **M** or open **Menu → Account & Sessions** to sign in for personalized Home and radio queues, playlists, likes, and listening-history sync. YouTube account history must be enabled for history writes.
 
-MTUI silently refreshes your saved browser session before loading Home at startup. It renews every 48 hours while running, including in the tray, and recovers early after authentication failures. Temporary failures retry quietly with a cooldown. A sign-in window appears only when Google requires verification.
+Age-restricted songs play once you are signed in, because YouTube gives them only to accounts. To keep your account out of playback entirely, turn off **Settings → Play age-restricted songs**. Downloads never use your account, so these songs cannot be saved.
+
+MTUI renews your sign-in by itself while it is open, with a small request to YouTube every ten minutes, as an open YouTube tab does. It never opens a browser for that. Only when YouTube refuses to renew the sign-in, for example after you change your password, does MTUI ask you to press **M** and sign in again.
 
 Settings and sessions live in `%APPDATA%\mtui` on Windows, or `$XDG_CONFIG_HOME/mtui` (default `~/.config/mtui`) on Linux/macOS. Downloaded tools are kept separately in `%LOCALAPPDATA%\mtui` or `$XDG_CACHE_HOME/mtui` (default `~/.cache/mtui`). Upgrades preserve your data. See the [usage guide](docs/usage.md) for setup and platform details.
 
@@ -128,8 +139,7 @@ the source layout, and refactoring conventions.
 - [YouTube Music](https://music.youtube.com/) and [Spotify](https://open.spotify.com/) — references for browsing, navigation, and player layout.
 - [ytmusicapi](https://github.com/sigma67/ytmusicapi) and [YouTube.js](https://github.com/LuanRT/YouTube.js) — implementation references for YouTube Music requests, account actions, and playlist parsing.
 - [Lavalink YouTube Source](https://github.com/lavalink-devs/youtube-source) — a reference for playback reliability research.
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) — stream extraction fallback and PO-token support.
-- [FFmpeg](https://ffmpeg.org/) and [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) — MP3 and FLAC conversion, and the builds MTUI installs for it.
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — a reference for how YouTube delivers audio.
 - [LRCLIB](https://lrclib.net/) — community lyrics and synchronized timing fallback.
 - [Ratatui](https://ratatui.rs/) and [Crossterm](https://github.com/crossterm-rs/crossterm) — the terminal interface; [Rodio](https://github.com/RustAudio/rodio) and [Symphonia](https://github.com/pdeljanov/Symphonia) — native audio playback and decoding.
 - [Tokio](https://tokio.rs/), [Reqwest](https://github.com/seanmonstar/reqwest), [wry](https://github.com/tauri-apps/wry), and [tao](https://github.com/tauri-apps/tao) — background work, networking, and native sign-in.
@@ -137,4 +147,4 @@ the source layout, and refactoring conventions.
 
 ## License
 
-[MIT](LICENSE). External playback tools have their own licenses, including the GPL-3.0 bgutil provider and FFmpeg builds. MTUI is an unofficial personal project, unaffiliated with YouTube, Google, or Discord.
+[MIT](LICENSE). MTUI is an unofficial personal project, unaffiliated with YouTube, Google, or Discord.

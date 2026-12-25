@@ -357,7 +357,7 @@ impl App {
             MouseAction::MoreLibrary if self.view == View::Library => self.request_library(true),
             MouseAction::RefreshLibrary if self.view == View::Library => self.refresh_library(),
             MouseAction::OpenLikedMusic if self.view == View::Library => self.open_liked_music(),
-            MouseAction::LibrarySignIn if self.view == View::Library => self.begin_music_sign_in(false),
+            MouseAction::LibrarySignIn if self.view == View::Library => self.begin_music_sign_in(),
             MouseAction::NewLibraryPlaylist if self.view == View::Library && self.library.connected => self.new_playlist(None),
             MouseAction::OpenListeningHistory => self.open_listening_history(),
             MouseAction::FilterOfflineMusic if self.offline_tab() => self.listening_history.begin_filter(),
@@ -646,7 +646,7 @@ impl App {
             // A failed session import is the one phase with somewhere to go:
             // the thread behind it is gone, so `M` starts a fresh attempt.
             Overlay::SignIn(SignIn::Failed { .. }) => match key.code {
-                KeyCode::Char('M') | KeyCode::Char('m') => self.begin_music_sign_in(false),
+                KeyCode::Char('M') | KeyCode::Char('m') => self.begin_music_sign_in(),
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
                     self.overlay = Overlay::None;
                     self.status = "press M to try YouTube Music sign-in again".to_string();

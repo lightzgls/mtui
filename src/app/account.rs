@@ -1,93 +1,75 @@
-//! Sign-in, renewal, and logout lifecycle.
+//! Sign-in, expiry, and logout lifecycle.
 
 use std::time::Instant;
 
 use crate::runtime::config::Cookies;
 use crate::terminal::graphics::art::ArtCache;
-use crate::session::{RenewalFailure, renewal::Renewal};
 use crate::source::worker::Request;
 
 use crate::app::{App, Overlay, SignIn, View};
 
-#[derive(Default, PartialEq, Eq)]
-enum SessionTask {
-    #[default]
-    Idle,
-    RestoringHome,
-    Renewing,
-    ManualSignIn,
-    AutomaticSignIn,
-}
+const EXPIRED: &str = "Your YouTube Music sign-in expired. Press M to sign in again.";
 
 #[derive(Default)]
 pub(super) struct SessionState {
-    task: SessionTask,
-    sign_in_prompted: bool,
-    renewal: Renewal,
-    renewal_scope: Option<String>,
-    renewal_account: Option<String>,
-    pub(super) last_renewal: Option<&'static str>,
+    signing_in: bool,
+    /// The account that was saved when the sign-in window opened.
+    previous_account: Option<String>,
+    /// YouTube no longer accepts the saved sign-in.
+    pub(super) expired: bool,
+    expiry_shown: bool,
 }
 
 impl SessionState {
     pub(super) fn observe_error(&mut self, error: &str) {
-        self.renewal.observe_error(error);
+        // Only our own explicit classification counts. Playlist permissions
+        // and rate limits say nothing about the sign-in.
+        self.expired |= error.starts_with("Your YouTube Music session expired.");
     }
 }
 
 impl App {
 
     pub(super) fn session_pending(&self) -> bool {
-        self.session.task != SessionTask::Idle
+        self.session.signing_in
     }
 
 
-    pub(super) fn start_home(&mut self) {
-        // A recent cookie export can already yield a guest feed. Let the
-        // saved browser profile refresh it before the first Home request.
-        if self.session.renewal.take_startup() && self.queue_renewal(SessionTask::RestoringHome) {
-            self.home_pending = true;
-        } else {
-            self.request_home();
+    /// MTUI renews the sign-in by itself. Says once when YouTube refuses even
+    /// that, because then only the user can sign in again. Returns whether there
+    /// is something new to draw.
+    pub(super) fn tick_session(&mut self) -> bool {
+        if crate::session::take_recovered() && !self.session.signing_in {
+            self.session_recovered();
+            return true;
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn begin_renewal_for_test(&mut self) {
-        assert!(self.queue_renewal(SessionTask::Renewing));
-    }
-
-    /// The same loop runs in the tray. Only the slow policy check touches disk;
-    /// browser startup and renewal remain on a separate, bounded worker.
-    pub(super) fn tick_session(&mut self) {
-        if crate::session::take_authentication_failure() {
-            self.session.renewal.authentication_failed();
-        }
-        if self.session_pending()
-            || matches!(&self.overlay, Overlay::SavePlaylist(picker) if picker.loading || picker.saving)
-            || matches!(&self.overlay, Overlay::EditPlaylist(editor) if editor.request_id.is_some())
-            || self.pending_save.is_some()
-            || self.now.as_ref().is_some_and(|now| now.like_pending)
-            || !self.session.renewal.take_due()
-        { return; }
-        self.queue_renewal(SessionTask::Renewing);
-    }
-
-    fn queue_renewal(&mut self, task: SessionTask) -> bool {
-        self.session.renewal_scope = Cookies::active_report_scope();
-        self.session.renewal_account = Cookies::active_account_key();
-        self.session.task = task;
-        if self.source.send(Request::RenewMusicSession).is_err() {
-            self.session.task = SessionTask::Idle;
-            self.session.renewal_scope = None;
-            crate::runtime::diagnostics::warn("auth", "could not queue automatic session renewal");
+        self.session.expired |= crate::session::take_authentication_failure();
+        // A Home page clears the status line when it arrives.
+        if !self.session.expired || self.session.expiry_shown || self.session.signing_in || self.home_pending {
             return false;
         }
+        self.session.expiry_shown = true;
+        self.status = EXPIRED.into();
         true
     }
 
+    /// A renewal worked after YouTube had turned requests down for a while.
+    /// What was missing is loaded again; everything else stays as it is.
+    fn session_recovered(&mut self) {
+        if self.status == EXPIRED {
+            self.status.clear();
+        }
+        self.session_restored();
+        if self.view == View::Library && self.library.collection().error.is_some() {
+            self.refresh_library();
+        }
+        if self.view == View::Tracks && self.collection_error.is_some() {
+            self.reload_collection();
+        }
+    }
 
-    pub(super) fn begin_music_sign_in(&mut self, recover: bool) {
+
+    pub(super) fn begin_music_sign_in(&mut self) {
         if self.session_pending() {
             self.status = "the YouTube Music session import is already pending".to_string();
             return;
@@ -98,24 +80,12 @@ impl App {
             return;
         }
         self.menu = None;
-
-        self.request_music_sign_in(recover);
-    }
-
-
-    fn request_music_sign_in(&mut self, recover: bool) {
-        self.session.task = SessionTask::ManualSignIn;
-        self.status = if recover {
-            "renewing the saved YouTube Music session ...".to_string()
-        } else {
-            "finish signing in in the YouTube Music window ...".to_string()
-        };
-        self.overlay = Overlay::SignIn(SignIn::Music {
-            started: Instant::now(),
-            recovering: recover,
-        });
-        if self.source.send(Request::MusicSignIn { recover }).is_err() {
-            self.session.task = SessionTask::Idle;
+        self.session.signing_in = true;
+        self.session.previous_account = Cookies::active_account_key();
+        self.status = "finish signing in in the YouTube Music window ...".to_string();
+        self.overlay = Overlay::SignIn(SignIn::Music { started: Instant::now() });
+        if self.source.send(Request::MusicSignIn).is_err() {
+            self.session.signing_in = false;
             let reason = "source worker is not running".to_string();
             self.status = reason.clone();
             self.overlay = Overlay::SignIn(SignIn::Failed { reason });
@@ -124,10 +94,17 @@ impl App {
 
 
     pub(super) fn apply_session_import(&mut self, browser: String) {
-        self.clear_account_pages();
+        let previous = self.session.previous_account.take();
         self.clear_account_actions();
-        self.status = format!("read your YouTube session from {browser}");
-        self.session.task = SessionTask::Idle;
+        if previous.is_some() && previous == Cookies::active_account_key() {
+            // The same account with new cookies. Private pages load again, but
+            // this isn't a request to stop the music or leave the page.
+            self.clear_account_cache();
+            self.status = "signed in again".into();
+        } else {
+            self.clear_account_pages();
+            self.status = format!("read your YouTube session from {browser}");
+        }
         self.session_restored();
         let in_library = self.view == View::Library;
         self.reset_library();
@@ -135,62 +112,9 @@ impl App {
     }
 
 
-    pub(super) fn apply_session_renewal(&mut self, result: Result<(), RenewalFailure>) {
-        let task = std::mem::take(&mut self.session.task);
-        if task == SessionTask::RestoringHome && result.is_err() {
-            // The cached cookies may still work when the helper is offline.
-            self.request_home();
-        }
-        let previous_scope = self.session.renewal_scope.take();
-        let previous_account = self.session.renewal_account.take();
-        self.session.last_renewal = Some(match &result {
-            Ok(()) => "succeeded",
-            Err(RenewalFailure::Temporary(_)) => "deferred",
-            Err(RenewalFailure::SignInRequired) => "sign-in required",
-        });
-        match result {
-            Ok(()) => {
-                crate::runtime::diagnostics::info("auth", "saved Music session renewed automatically");
-                if previous_scope != Cookies::active_report_scope() {
-                    // The report scope covers every cookie. Silent rotation
-                    // invalidates private data, but isn't a request to stop audio.
-                    self.clear_account_actions();
-                    self.clear_account_cache();
-                    // The same account's Home stays up while its new one loads.
-                    if previous_account.is_none() || previous_account != Cookies::active_account_key() {
-                        self.clear_home();
-                    }
-                    self.reset_library();
-                    if self.view == View::Library {
-                        self.open_library();
-                    }
-                } else if self.view == View::Library {
-                    self.refresh_library();
-                }
-                self.session_restored();
-            }
-            Err(RenewalFailure::SignInRequired) if !self.session.sign_in_prompted => {
-                self.session.sign_in_prompted = true;
-                self.status = "Google needs verification—finish in the sign-in window.".into();
-                if self.source.send(Request::MusicSignIn { recover: true }).is_ok() {
-                    self.session.task = SessionTask::AutomaticSignIn;
-                }
-            }
-            Err(RenewalFailure::SignInRequired) => {}
-            Err(RenewalFailure::Temporary(message)) => {
-                crate::runtime::diagnostics::warn("auth", &format!("automatic renewal deferred: {message}"));
-            }
-        }
-    }
-
-
     pub(super) fn apply_sign_in_failure(&mut self, message: String) {
         crate::runtime::diagnostics::error("auth", "YouTube Music sign-in failed");
-        let task = std::mem::take(&mut self.session.task);
-        if task == SessionTask::AutomaticSignIn {
-            self.status = "Google sign-in was not completed; automatic recovery will keep checking.".into();
-            return;
-        }
+        self.session.signing_in = false;
         self.status = message.clone();
         if matches!(self.overlay, Overlay::Settings) {
             self.preferences.notice = Some((message, true));
@@ -202,8 +126,7 @@ impl App {
 
 
     fn session_restored(&mut self) {
-        self.session.sign_in_prompted = false;
-        self.session.renewal.succeeded();
+        self.session = SessionState::default();
         let _ = self.source.send(Request::RetryReports);
         if self.now.as_ref().is_none_or(|now| !now.like_pending) {
             self.request_rating();
@@ -283,8 +206,7 @@ impl App {
         self.clear_account_pages();
         self.reset_library();
         self.clear_account_actions();
-        self.session.task = SessionTask::Idle;
-        self.session.sign_in_prompted = false;
+        self.session = SessionState::default();
         // Clear the worker's in-memory copy even if removing credentials or
         // the durable outbox reports an error below.
         let _ = self.source.send(Request::ClearReports);
@@ -341,148 +263,176 @@ mod tests {
         assert!(!app.page_loading());
     }
 
-    fn check_renewal_during_playback(rotated: bool, resolved: bool) {
-        use crate::app::testing::scenarios::resolve;
+    fn save_account(header: &str) {
+        crate::runtime::config::Import { browser: "fixture".into(), header: header.into(), at: 1, renewed: 0 }.save().unwrap();
+    }
+
+    fn sign_in(app: &mut crate::app::App, header: &str) {
+        app.begin_music_sign_in();
+        assert!(app.session_pending());
+        save_account(header);
+        app.apply(Response::CookiesImported {
+            generation: app.source.session_generation(), browser: "fixture".into(),
+        });
+        assert!(!app.session_pending() && !app.overlay.is_open());
+    }
+
+    #[test]
+    fn signing_in_again_keeps_the_same_accounts_music_playing() {
+        use crate::app::testing::scenarios::{isolated_config, resolve};
         use crate::player::{Command, PlayState};
+        let Some(_) = isolated_config("signing_in_again_keeps_the_same_accounts_music_playing") else { return };
+
+        for resolved in [true, false] {
+            save_account("SAPISID=me; SIDCC=old");
+            let (mut app, driver, requests) = fixture();
+            app.play_collection(0, false);
+            if resolved {
+                resolve(&mut app, 0);
+                driver.snapshot.lock().unwrap().state = PlayState::Playing;
+            }
+            app.open_player();
+            app.now.as_mut().unwrap().liked = Some(true);
+            app.home = vec![Shelf { title: "Your Home".into(), cards: Vec::new() }];
+            sign_in(&mut app, "SAPISID=me; SIDCC=new");
+
+            assert!(!driver.commands.try_iter().any(|cmd| matches!(cmd, Command::Stop)));
+            assert_eq!((app.view, app.now.as_ref().unwrap().video_id.as_str()), (View::Playing, "song-0"));
+            assert_eq!(app.now.as_ref().unwrap().queue.len(), 4);
+            assert_eq!(app.now.as_ref().unwrap().liked, None, "the rating is asked for again");
+            assert_eq!(app.playback.is_loading(), !resolved);
+            assert_eq!(app.home.len(), 1, "Home stays up while the new one loads");
+            assert!(requests.try_iter().any(|request| matches!(request, Request::PersonalHome { .. })));
+        }
 
         let (mut app, driver, _requests) = fixture();
         app.play_collection(0, false);
-        if resolved {
-            resolve(&mut app, 0);
-            driver.snapshot.lock().unwrap().state = PlayState::Playing;
-        }
-        app.open_player();
-        assert_eq!(app.view, View::Playing);
-        app.now.as_mut().unwrap().liked = Some(true);
-        app.session.task = super::SessionTask::Renewing;
-        app.session.renewal_scope = if rotated {
-            Some("previous-session".into())
-        } else {
-            super::Cookies::active_report_scope()
-        };
-        app.apply(Response::SessionRenewed {
-            generation: app.source.session_generation(), result: Ok(()),
-        });
-
-        let stopped = driver.commands.try_iter().any(|cmd| matches!(cmd, Command::Stop));
-        assert_eq!((app.view, app.now.as_ref().map(|now| now.video_id.as_str()), stopped),
-                   (View::Playing, Some("song-0"), false));
-        assert_eq!(app.now.as_ref().unwrap().queue.len(), 4);
-        assert_eq!(app.now.as_ref().unwrap().liked, (!rotated).then_some(true));
-        assert_eq!(app.playback.is_loading(), !resolved);
-        assert!(app.playback.listening_track().is_some());
-        let report = crate::runtime::diagnostics::report(app.session.last_renewal);
-        assert!(report.contains("Latest automatic session renewal: succeeded"));
+        app.home = vec![Shelf { title: "Your Home".into(), cards: Vec::new() }];
+        sign_in(&mut app, "SAPISID=someone-else");
+        assert!(app.now.is_none() && app.home.is_empty());
+        assert!(driver.commands.try_iter().any(|cmd| matches!(cmd, Command::Stop)));
     }
 
     #[test]
-    fn automatic_renewal_keeps_playing_when_cookies_rotate() {
-        check_renewal_during_playback(true, true);
-    }
+    fn signing_in_again_reloads_the_page_that_is_open() {
+        use crate::app::testing::scenarios::isolated_config;
+        let Some(_) = isolated_config("signing_in_again_reloads_the_page_that_is_open") else { return };
+        save_account("SAPISID=me; SIDCC=old");
 
-    #[test]
-    fn automatic_renewal_keeps_loading_when_cookies_rotate() {
-        check_renewal_during_playback(true, false);
-    }
-
-    #[test]
-    fn automatic_renewal_keeps_playing_with_unchanged_cookies() {
-        check_renewal_during_playback(false, true);
-    }
-
-    #[test]
-    fn automatic_renewal_reloads_an_open_collection_without_stopping_its_song() {
-        let (mut app, driver, requests) = fixture();
+        let (mut app, _driver, requests) = fixture();
         let endpoint = BrowseEndpoint::new("VLLM");
         app.browsing = Some("Private list".into());
         app.browsing_endpoint = Some(endpoint.clone());
-        app.play_collection(0, false);
         let old_request = app.begin_page_request(PageRequestKind::Browse);
-        app.session.renewal_scope = Some("previous-session".into());
-        app.apply(Response::SessionRenewed {
-            generation: app.source.session_generation(), result: Ok(()),
-        });
-
+        sign_in(&mut app, "SAPISID=me; SIDCC=new");
         assert_eq!(app.view, View::Tracks);
-        assert_eq!(app.now.as_ref().unwrap().video_id, "song-0");
-        assert!(!driver.commands.try_iter().any(|cmd| matches!(cmd, crate::player::Command::Stop)));
         assert!(app.results.is_empty());
         assert!(!app.accept_page_response(old_request));
         assert!(requests.try_iter().any(|request| matches!(request,
             Request::OpenBrowse { endpoint: requested, request_id, .. }
                 if requested == endpoint && request_id != old_request)));
+
+        let (mut app, _driver, requests) = fixture();
+        app.view = View::Library;
+        app.library.connected = true;
+        app.library.collection_mut().error = Some("Your YouTube Music session expired.".into());
+        sign_in(&mut app, "SAPISID=me; SIDCC=newer");
+        assert_eq!(app.view, View::Library);
+        assert!(app.library.loading() && app.library.collection().error.is_none());
+        assert!(requests.try_iter().any(|request| matches!(request, Request::Library { category: Category::All, .. })));
     }
 
     #[test]
-    fn automatic_renewal_reloads_home_and_rejects_the_old_guest_feed() {
+    fn an_expired_sign_in_is_said_once_and_never_opens_a_browser() {
         let (mut app, _driver, requests) = fixture();
-        app.session.renewal_scope = super::Cookies::active_report_scope();
-        app.view = View::Home;
-        app.session.task = super::SessionTask::Renewing;
-        app.home = vec![Shelf { title: "Guest Home".into(), cards: Vec::new() }];
-        let old_generation = app.home_generation;
-        app.apply(Response::SessionRenewed {
-            generation: app.source.session_generation(), result: Ok(()),
+        app.status.clear();
+        for error in [
+            "HTTP 403",
+            "Your account changed while this action was waiting. Try again.",
+            "YouTube Music denied permission for this action. HTTP 403",
+            "HTTP 429",
+            "HTTP 500",
+        ] {
+            app.session.observe_error(error);
+        }
+        assert!(!app.session.expired);
+
+        app.session.observe_error("Your YouTube Music session expired. Sign in again. HTTP 401");
+        app.home_pending = true;
+        assert!(!app.tick_session(), "Home would clear the message when it arrives");
+        app.home_pending = false;
+        assert!(app.tick_session());
+        assert!(app.status.contains("Press M to sign in again"));
+        app.status.clear();
+        app.session.observe_error("Your YouTube Music session expired. Sign in again. HTTP 401");
+        assert!(!app.tick_session() && app.status.is_empty());
+        assert!(!app.overlay.is_open() && !app.session_pending());
+        assert!(requests.try_recv().is_err());
+
+        // Only a finished sign-in clears it, so the menu keeps offering one.
+        app.begin_music_sign_in();
+        app.apply(Response::MusicSignInFailed {
+            generation: app.source.session_generation(), message: "YouTube Music sign-in was cancelled".into(),
         });
-        assert!(!app.session_pending());
-        assert_eq!(app.view, View::Home);
+        assert!(app.session.expired && !app.session_pending());
+    }
+
+    #[test]
+    fn a_late_renewal_only_loads_again_what_was_missing() {
+        let (mut app, driver, requests) = fixture();
+        app.play_collection(0, false);
+        app.session.expired = true;
+        assert!(app.tick_session());
+        app.view = View::Library;
+        app.library.connected = true;
+        app.library.collection_mut().error = Some("Your YouTube Music session expired.".into());
+        app.home = vec![Shelf { title: "Your Home".into(), cards: Vec::new() }];
+        app.push_current_page();
+        let pages = app.history.len();
+        requests.try_iter().for_each(drop);
+
+        app.session_recovered();
+        assert!(app.status.is_empty() && !app.session.expired);
+        assert_eq!((app.view, app.home.len(), app.history.len()), (View::Library, 1, pages));
+        assert!(app.now.is_some() && !driver.commands.try_iter().any(|cmd| matches!(cmd, crate::player::Command::Stop)));
+        let sent: Vec<_> = requests.try_iter().collect();
+        assert!(sent.iter().any(|request| matches!(request, Request::PersonalHome { .. })));
+        assert!(sent.iter().any(|request| matches!(request, Request::Library { .. })));
+        assert!(sent.iter().any(|request| matches!(request, Request::RetryReports)));
+
+        app.status = "Now playing".into();
+        app.view = View::Home;
+        app.session_recovered();
+        assert_eq!(app.status, "Now playing");
+    }
+
+    #[test]
+    fn a_new_sign_in_rejects_the_old_home_and_late_answers() {
+        let (mut app, _driver, requests) = fixture();
+        app.view = View::Home;
+        app.request_home();
+        let old_generation = app.home_generation;
+        app.session.signing_in = true;
+        app.apply(Response::CookiesImported {
+            generation: app.source.session_generation(), browser: "fixture".into(),
+        });
         assert!(app.home_pending);
         assert_ne!(app.home_generation, old_generation);
-        assert!(requests.try_iter().any(|request| matches!(request,
-            Request::PersonalHome { generation } if generation == app.home_generation)));
-
-        app.apply(Response::Home { generation: old_generation, shelves: Vec::new() });
-        app.apply(Response::HomeMore {
+        app.apply(Response::Home {
             generation: old_generation,
             shelves: vec![Shelf { title: "Late guest shelf".into(), cards: Vec::new() }],
         });
-        assert_eq!(app.home.len(), 1);
-        assert_eq!(app.home[0].title, "Guest Home");
-        assert!(app.home_pending);
-
+        assert!(app.home.is_empty() && app.home_pending);
         app.apply(Response::Home {
             generation: app.home_generation,
             shelves: vec![Shelf { title: "Your Home".into(), cards: Vec::new() }],
         });
         assert_eq!(app.home[0].title, "Your Home");
-        assert!(!app.home_pending);
-    }
 
-    #[test]
-    fn automatic_renewal_retries_the_visible_library_without_resetting_its_category() {
-        let (mut app, _driver, requests) = fixture();
-        app.session.renewal_scope = super::Cookies::active_report_scope();
-        app.view = View::Library;
-        app.library.connected = true;
-        app.library.category = Category::Songs;
-        app.library.collection_mut().endpoint.params = Some("chosen-sort".into());
-        app.library.collection_mut().error = Some("Your YouTube Music session expired.".into());
-        app.apply(Response::SessionRenewed {
-            generation: app.source.session_generation(), result: Ok(()),
-        });
-        assert_eq!(app.view, View::Library);
-        assert_eq!(app.library.category, Category::Songs);
-        assert!(app.library.loading());
-        assert!(app.library.collection().error.is_none());
-        assert!(requests.try_iter().any(|request| matches!(request,
-            Request::Library { category: Category::Songs, endpoint, .. }
-                if endpoint.params.as_deref() == Some("chosen-sort"))));
-    }
-
-    #[test]
-    fn failed_or_obsolete_renewal_does_not_reload_account_pages() {
-        let (mut app, _driver, requests) = fixture();
-        let home_generation = app.home_generation;
-        app.apply(Response::SessionRenewed {
-            generation: app.source.session_generation(),
-            result: Err(crate::session::RenewalFailure::Temporary("offline".into())),
-        });
-        assert_eq!(app.home_generation, home_generation);
-        assert!(requests.try_recv().is_err());
-
-        let old_generation = app.source.session_generation();
+        while requests.try_recv().is_ok() {}
+        let (home_generation, late) = (app.home_generation, app.source.session_generation());
         app.source.invalidate_account();
-        app.apply(Response::SessionRenewed { generation: old_generation, result: Ok(()) });
+        app.apply(Response::CookiesImported { generation: late, browser: "fixture".into() });
         assert_eq!(app.home_generation, home_generation);
         assert!(requests.try_recv().is_err());
     }

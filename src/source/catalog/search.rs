@@ -307,28 +307,4 @@ mod tests {
             println!("{}: {} results", filter.label(), items.len());
         }
     }
-
-    #[test]
-    #[ignore = "read-only native stream check; saves a bounded AAC fixture under target"]
-    fn acquire_audio_regression_fixture() {
-        let http = Http::new().unwrap();
-        let items = fetch(&http, "Birds of a Feather Billie Eilish", Filter::Songs, 1).unwrap();
-        let id = &items[0].track.as_ref().unwrap().id;
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().unwrap();
-        let stream = mtui_resolver::resolve_player(&runtime, &client, None, id).unwrap();
-        let bytes = runtime.block_on(async {
-            let mut response = client.get(&stream.url).header(reqwest::header::RANGE, "bytes=0-524287").send().await.map_err(|_| "audio request failed")?;
-            if !response.status().is_success() { return Err("audio request was refused"); }
-            let mut bytes = Vec::new();
-            while bytes.len() < 524_288 {
-                let Some(chunk) = response.chunk().await.map_err(|_| "audio read failed")? else { break; };
-                bytes.extend_from_slice(&chunk[..chunk.len().min(524_288 - bytes.len())]);
-            }
-            Ok(bytes)
-        }).unwrap();
-        assert!(bytes.len() >= 32_768);
-        std::fs::write("target/playback-regression.m4a", &bytes).unwrap();
-        println!("Native AAC opening check passed: {} fixture bytes, itag {:?}", bytes.len(), stream.format.itag);
-    }
 }

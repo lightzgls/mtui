@@ -21,7 +21,7 @@ src/
   main.rs                  Startup and foreground/background loops
   app/
     mod.rs                 App, service initialization, overlays, and shared APIs
-    account.rs             Sign-in, session renewal, and sign-out state and handling
+    account.rs             Sign-in, expiry, and sign-out state and handling
     artwork.rs             Artwork state, caching, and terminal image placement plans
     browse/                Home, Library, artists, search, navigation, and track selection
     controls/              Input, menus, settings, and track actions
@@ -52,11 +52,11 @@ src/
     http/                  HTTP client, response body limits, and test fixtures
     listening/             Listening progress tracking, journal, and history submission
     worker/                Background work coordination and request queues
-    youtube/               yt-dlp, Innertube, sign-in sessions, and now-playing data
+    youtube/               Innertube, sign-in sessions, and now-playing data
     cover.rs               Cover image downloading and decoding
     errors.rs              Provider error messages
     lrclib.rs              Lyric lookup through LRCLIB
-  session/                 Sessions, renewal, protocol, and sign-in webview
+  session/                 Saved sessions, their renewal, and the sign-in webview
   desktop/                 Media controls, tray, Discord, and clipboard
   runtime/                 Configuration, diagnostics, process locking, and updates
   terminal/                Console, input, frame pacing, and terminal graphics support
@@ -108,9 +108,21 @@ Official references: [modules and privacy](https://doc.rust-lang.org/book/ch07-0
 
 `PlaybackState` owns pending requests, deferred seeks, recovery, errors, end-of-track handling, the auto-skip budget, and listening progress. Each pending seek belongs to a specific track request. Selecting another track, stopping, or cancelling resolution clears the associated seek.
 
-A playback request starts stream resolution, and so does the end of a song: with 45 seconds left, the song that follows is resolved once on the completion worker and put in the source worker's cache. It waits for the current song's own work, never uses the account with yt-dlp, and is dropped when another song is chosen. Moving the cursor and editing the queue otherwise leave the resolver idle. The source worker can return a fast native URL while a second worker verifies a complete stream. A same-track recovery can reuse a fresh verification already in progress for the same session. A different request supersedes that work. The resolver tries native extraction first and remembers a successful audio-only helper for the session.
+`mtui-resolver` asks YouTube's player API for a song's HLS playlist, which lists the complete song as AAC segments of five to seven seconds. It runs entirely inside MTUI, without an account except for the case below, and never starts another program. A playlist is remembered together with its URL, so a seek only fetches the segment for that time.
 
-HTTP reads feed a bounded compressed audio buffer. A decoder thread fills reusable PCM blocks. The output callback takes ready samples without waiting for network reads or decoding. If it runs out, it emits silence until a refill threshold is reached. Only consumed audio advances the stream clock. When a replacement requires a different file, the player samples that clock after opening the new stream to avoid replaying audio heard during the network wait.
+A playback request starts stream resolution, and so does the end of a song: with 45 seconds left, the song that follows is resolved on a thread of its own, and the player fetches its first segment. When the song ends, `App` hands the player that stream directly. Moving the cursor and editing the queue otherwise leave the resolver idle.
+
+`player/hls.rs` fetches up to five segments ahead. When YouTube refuses one because its link expired, the player asks `App` for a new playlist and continues at the same segment, after checking that both playlists divide the song identically. Downloads in `source/local/fetch.rs` read the same segments, and `source/local/m4a.rs` puts them in an M4A file. `source/local/mp3.rs` and `source/local/flac.rs` are the encoders for the other formats. Everything passes through in small pieces, so the length of a song does not matter for memory.
+
+Age-restricted songs are the only ones asked for with the account, and only if `Settings::age_restricted_songs` is on, as it is by default, and YouTube refused the song without it. `source/worker` makes that decision (`may_use_account`); the preparation thread and downloads have no way to pass an account. `restricted.rs` sends only the player request with it, once per song, and a second time only if a saved copy of the script below turned out to be too old. The answer contains a puzzle which only YouTube's own player script solves. `script/` is a small interpreter for that script: it reads the text from disk piece by piece, reads a function only when it is called, and offers no files, network or other access. It is limited in time, depth and number of objects, and everything it created is freed after one answer; at most about 5 MB. These songs come as MPEG-TS with a picture, from which `transport.rs` keeps the AAC sound, so the player sees ordinary segments.
+
+`session/helper.rs` opens Google's form instead of YouTube Music, whose page alone makes a webview take several hundred megabytes. When the form leads back to Music, it opens `robots.txt` of the same site in its place and asks from there whether the session is accepted. The full page opens only if it is not.
+
+`session/renewal.rs` keeps that session accepted. It sends the request that YouTube's own `RotateCookiesPage` sends, at the interval YouTube returns, and writes the changed cookies back only if the saved sign-in is still the one it sent. `session::rejected` is the other way in: `catalog/home.rs::call` and `as_account` use it to renew the session and repeat a request that YouTube turned down. An unreachable server never marks the sign-in as expired; only a refusal does. Because the cookies change, everything that has to recognize an account compares `Cookies::account_key`, never the whole header.
+
+A live stream's playlist only lists its latest segments. MTUI starts 30 seconds behind the end, asks for the playlist again before that runs out, and continues by segment number, so nothing is heard twice or left out. After a pause longer than the playlist reaches back, playback continues at the latest moment. A stream that adds nothing for two minutes has ended.
+
+The player can also read a song that is one audio file. HTTP reads feed a bounded compressed audio buffer. A decoder thread fills reusable PCM blocks. The output callback takes ready samples without waiting for network reads or decoding. If it runs out, it emits silence until a refill threshold is reached. Only consumed audio advances the stream clock. When a replacement requires a different file, the player samples that clock after opening the new stream to avoid replaying audio heard during the network wait.
 
 `App` dispatches commands and writes the journal. A listening checkpoint is marked as sent only after a successful write to the durable outbox. Canonical metadata does not change the nonce or the number of seconds listened. The UI reads `App::now` and snapshots through the existing APIs.
 

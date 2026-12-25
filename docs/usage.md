@@ -74,7 +74,7 @@ duplicate blocks when reinstalled. To run from the terminal used for installatio
 immediately, use `export PATH="$HOME/.local/bin:$PATH"` (Bash/Zsh).
 An existing unrelated `~/.local/bin/mtui` is not overwritten; move that older
 installation aside before switching. Account sessions, settings, and cached
-playback tools are kept separately and are not changed.
+tools are kept separately and are not changed.
 
 To inspect the script first:
 
@@ -98,7 +98,7 @@ Open **Settings → Updates** to check for a newer stable version, then select
 the archive, stages and checks both executables, closes the UI, replaces both,
 and restarts in the same terminal. A failed download or compatibility check
 leaves the running copy intact; failed replacement or restart restores both old
-executables. Account data and downloaded playback tools are retained. Updating
+executables. Account data and downloaded tools are retained. Updating
 does not silently upgrade system libraries; rerun the installer if a future
 version needs additional ones.
 
@@ -123,7 +123,7 @@ mtui-uninstall
 
 This removes **all local MTUI data**: settings, saved account sessions and browser
 profiles, listening history, logs, update downloads, caches, and downloaded
-playback tools. It removes MTUI's launchers and its managed shell PATH blocks,
+tools. It removes MTUI's launchers and its managed shell PATH blocks,
 while preserving other shell settings and other applications' data. Custom XDG
 directories recorded at installation and the current/default XDG locations are
 included. Independently installed system tools and shared system libraries are
@@ -223,33 +223,15 @@ Official releases build on Ubuntu 22.04, scan both binaries for native dependenc
 and test the packages on four distribution families before publishing. See the
 [release guide](releasing.md) for the complete build and verification process.
 
-### First-Launch Downloads
+### No Additional Downloads
 
-On first run, MTUI finds `yt-dlp` on `PATH` or downloads a private copy. It
-updates that private copy in the background at most once a day; a copy on `PATH`
-is left for you to update. If `yt-dlp` cannot find a supported JavaScript
-runtime, MTUI reuses Deno, Node.js, or Bun from `PATH`, or installs Deno
-privately. MTUI also installs a pinned local
-copy of the GPL-3.0 `bgutil-ytdlp-pot-provider` and its production dependencies so
-YouTube's protected audio streams can play at normal quality. These automatic
-installs require network access but not administrator access.
+Playing and saving music, including as MP3 or FLAC, need nothing besides MTUI.
+The Ubuntu desktop image already includes the needed native libraries; other
+distributions or minimal installations may need additional system packages, which
+the package manager lists before installation.
 
-Approximate download payloads for MTUI v0.11.4, using first-launch playback-tool
-measurements from 13 October 2026:
-
-| Fresh x86-64 machine | MTUI download | MTUI plus first-launch tools |
-|---|---|---|
-| Windows 11 | 3.4 MB installer | About 90 MB |
-| Ubuntu 24.04 Desktop | 1.5 MB `.deb`, including sign-in | About 103 MB |
-| Ubuntu 24.04 Desktop, curl installer | 2.1 MB archive, including sign-in | About 104 MB |
-
-These are download sizes, not installed disk usage. The Ubuntu desktop image
-already includes the needed native libraries; other distributions or minimal
-installations may need additional runtime downloads, which the package manager lists before
-installation. Package metadata and network overhead are excluded. Tool versions
-can change these totals. Later launches reuse the downloaded tools.
-
-
+Versions up to 0.12.1 downloaded yt-dlp, Deno, a PO-token provider and FFmpeg.
+MTUI no longer uses them.
 
 ## Usage
 
@@ -385,6 +367,10 @@ change the level in 5% steps. Clicking or dragging its bar snaps to a 5% value.
 Volume is capped at 100%. Click **vol** to mute and restore the previous level.
 Click the current song's cover artwork to pause or resume playback.
 
+Live streams play like songs and show **LIVE** and how long you have listened
+instead of a progress bar. They start about 30 seconds behind the broadcast and
+have no position to skip to. They cannot be saved for Offline.
+
 Enable **Settings → Playback → Precision volume** to adjust volume by 1% per
 wheel step over the current song's cover art. Scroll up to increase and down
 to decrease. The preference is saved across restarts; other volume controls
@@ -448,20 +434,24 @@ track cannot play, press `r` to retry it or `n` to skip to the next queue item.
 
 ### Sign In
 
-Press `M`. MTUI opens `music.youtube.com` in a temporary native sign-in window.
+Press `M`. MTUI opens Google's sign-in form in a temporary native window.
 Complete Google's flow and the window closes as soon as the session is ready.
 MTUI stores the resulting YouTube session cookies in its private configuration
 directory; it does not receive the password entered into the page.
 
-By default, MTUI sends the session only to YouTube itself. It does not pass it
-to yt-dlp, the fallback for songs YouTube does not serve directly, because
-YouTube may ban accounts used with yt-dlp. An age-restricted or Premium-only
-song may therefore fail to play when YouTube refuses the direct request.
+MTUI sends the session only to YouTube itself, for your library, Home, radio and
+history, and to play age-restricted songs. MTUI is unofficial: YouTube may
+restrict accounts used in such apps, so you sign in at your own risk. See the
+disclaimer in the [README](../README.md).
 
-To play those songs anyway, turn on **Settings → Playback → Use my account for
-blocked songs** and accept that risk. When a song has failed every other way,
-yt-dlp then tries it once with your session. MTUI hands the session over
-without writing it to a file, and never uses this for downloads.
+**Age-restricted songs.** YouTube gives these only to signed-in accounts. Once
+you are signed in, MTUI asks for such a song with your account, but only after
+YouTube has refused it without one. Turn off **Settings → Playback → Play
+age-restricted songs** to prevent that. Other songs, songs prepared ahead, and
+downloads never use the account, so age-restricted songs cannot be saved. They
+only come together with a small picture that MTUI discards, so they use more
+data: about 18 MB for four minutes.
+Songs for YouTube Premium members do not play.
 
 Radio queues use this saved session so YouTube Music can personalize the tracks
 it recommends. Initial queues, additional pages, and fallback stations all use
@@ -472,11 +462,23 @@ companion installed automatically with MTUI. It runs only during sign-in and
 exits immediately afterward, keeping the long-running player free of the browser
 runtime. Windows keeps the same behavior inside its single published executable.
 
-When YouTube rejects the saved cookie snapshot, MTUI first opens its persistent
-browser profile out of sight and lets YouTube renew the session. The window is
-shown only if Google actually needs attention. A complete `Cookie`
-request-header value may still be placed manually in `cookies.txt` as a
-compatibility fallback. Treat that file like a password.
+**Staying signed in.** YouTube regularly replaces parts of a sign-in. While MTUI
+is open, it asks YouTube for the new parts with one small request every ten
+minutes, as an open YouTube tab does, and again when it starts. If YouTube turns
+down a request in between, MTUI renews the sign-in and repeats the request.
+No browser is involved, because one takes far more memory than MTUI.
+
+Only when YouTube refuses to renew the sign-in, for example after you change your
+password or sign out everywhere, does MTUI say once that it has expired.
+**Menu → Account** then offers to sign in again, or press `M`. Until then MTUI
+works as if signed out. The window keeps its own private profile, so if Google
+still recognizes it, it closes by itself within seconds. Signing in again to the
+same account does not interrupt the music. Without a connection, MTUI waits and
+does not call the sign-in expired.
+
+A complete `Cookie` request-header value may still be placed manually in
+`cookies.txt` as a compatibility fallback. Treat that file like a password. MTUI
+does not renew it, because it belongs to the browser it came from.
 
 To log out, open **App Menu → Account & Sessions → Log out of YouTube Music**.
 MTUI removes its saved session, the manual-cookie fallback, and its private
@@ -544,11 +546,11 @@ the selected setting's detail in narrower terminals. Unavailable controls are di
 |---|---|---|
 | Audio output | Yes | Yes |
 | Precision volume | Yes | Yes |
-| Use my account for blocked songs | Yes | Yes |
 | Colors | Yes | Yes |
 | Cover style | Yes | Yes |
 | Artwork display | Yes, terminal-dependent | Yes, terminal-dependent |
 | Panel sizes | Yes | Yes |
+| Play age-restricted songs | Yes, signed in | Yes, signed in |
 | Discord presence | Yes, Discord must be running | Yes, Discord must be running |
 | Keep tray icon visible | Yes | No |
 | Click tray icon to pause / resume | Yes | No |
@@ -600,29 +602,34 @@ Downloaded tools are kept separately under `%LOCALAPPDATA%\mtui` on Windows or
 `$XDG_CACHE_HOME/mtui` (default `~/.cache/mtui`) on Linux/macOS. Relative XDG
 configuration/cache paths are ignored in favor of the defaults. Program files
 and these data directories are separate; reinstalling the app does not require
-signing in or downloading all playback tools again.
+signing in or downloading the tools again. YouTube's player script, which only
+age-restricted songs need, is kept in the configuration directory as
+`player-script.js` for three days.
 
-**Resource use.** Each active stream uses a 1 MiB audio ring buffer, a 2 MiB
-packet cache for MP4 interleaving, and 24 reusable 1,024-frame blocks of
-decoded audio (192 KiB for stereo). A stream change may briefly overlap two
-streams. Browsing the queue does not start audio downloads. In the last 45 seconds
-of a song, MTUI looks up the stream of the next one so it can start sooner; no
-audio is downloaded until it plays. External resolver
-tools use additional memory while running, especially when a JavaScript
-runtime is required. MTUI holds one current cover, and its
-Home/artist artwork LRU is capped at 32 images with a raw RGB budget of about
-6 MiB. Late image replies for evicted cards are discarded. Process monitors may
-report additional shared audio, TLS, and system-library pages as resident memory,
-but caches do not grow with the number of songs played. Around 50 MiB during
-steady playback remains the design target and needs verification across playback
-and sign-in scenarios.
+**Resource use.** MTUI finds, streams and decodes songs itself; playing music
+never starts another program. A song arrives in segments of five to seven
+seconds. Six are held at most, about half a megabyte, beside 24 reusable
+1,024-frame blocks of decoded audio (192 KiB for stereo). A stream change may
+briefly overlap two streams. In the last 45 seconds of a song, MTUI looks up the
+next one and fetches its first few seconds so that it follows without a pause. MTUI holds
+one current cover, and its Home/artist artwork LRU is capped at 32 images with a
+raw RGB budget of about 6 MiB. Late image replies for evicted cards are
+discarded. Caches do not grow with the number of songs played.
 
-**Playback recovery.** Complete audio-only AAC streams are preferred before the
-combined video/audio fallback. Only AAC packets reach the audio decoder, and
-duration comes from the audio track. A replacement keeps the current listening
-position; byte ranges are spliced only when format, file size, and revision
-match. Automatic recovery and manual Retry both bypass failed cached URLs.
-An opening HTTP 403 triggers one fresh-URL recovery before an error is shown.
+Saving a song uses the same stream, and MTUI converts it to MP3 or FLAC itself,
+piece by piece. No other program is started for either. Signing in opens a
+browser window, which takes far more memory than MTUI until it closes: about
+130 MB on Windows. That happens only when you ask for it. MTUI keeps it small by
+opening Google's form directly, without YouTube Music around it. The full site
+opens only if YouTube does not accept the session, so that it can show why.
+`scripts/measure-memory.py` records the highest memory use of MTUI and everything
+it starts; see [Testing MTUI](testing.md#measuring-memory).
+
+**Playback recovery.** A song's links expire after a few hours, for example
+during a long pause. MTUI then asks for new ones and continues at the same
+segment while the buffered audio plays on. If that fails, it reopens the song at
+the current position, at most three times, before showing an error. Automatic
+recovery and manual Retry both bypass failed cached links.
 
 **Cover art.** The player and Discord prefer the track's square YouTube Music
 artwork. After the Music lookup finishes, Discord uses the YouTube video
@@ -667,9 +674,8 @@ time its foreground window opens.
 in `mtui.log` inside the configuration directory. The log rotates at 1 MiB and
 keeps one backup as `mtui.log.1`. URLs and credential-bearing messages are
 redacted; cookies, tokens, and song titles are not intentionally logged.
-Use **Menu → Copy diagnostics** to share MTUI and playback tool versions, the
-platform, the latest playback error, and the last automatic session renewal
-result for this run.
+Use **Menu → Copy diagnostics** to share the MTUI version, the platform and the
+latest playback error of this run.
 The report contains no raw log lines, account data, or listening history. If
 your terminal blocks clipboard access, the report is also shown on screen.
 
@@ -677,7 +683,7 @@ your terminal blocks clipboard access, the report is also shown on screen.
 for the playing track. For another song, select it and choose **Download
 selected song** from the `.` menu. Use **Download** in an album or playlist
 header to save the entire collection. Only download music you have permission
-to save. MTUI uses yt-dlp and downloads two songs at once, skipping duplicate
+to save. MTUI downloads two songs at once, skipping duplicate
 IDs and existing downloads. Keep the app open while songs download. **Cancel pending downloads**
 in the menu lets the current songs finish.
 
@@ -713,18 +719,6 @@ changed for an hour and hold only its own download files.
 
 Choose M4A (original AAC), MP3 (320 kbps) or FLAC. Conversion from AAC to
 FLAC cannot restore lost audio detail.
-
-M4A needs nothing else. MP3 and FLAC need FFmpeg, and MTUI offers to install it
-the first time you choose one of them. Choose **Install FFmpeg** to download it
-once (19 to 30 MB, depending on your system), or **Use M4A instead**. Your songs
-wait in the queue and start when the install is done. If it fails, they stay in
-the queue; press `p` in the Downloads panel to try again. MTUI checks the
-download before using it, and keeps it with the other playback tools, so
-`mtui-uninstall` removes it too. The builds come from
-[ffmpeg-static](https://github.com/eugeneware/ffmpeg-static), licensed under the GPL.
-
-An FFmpeg you already have is used instead: first the one set in `MTUI_FFMPEG`,
-then one beside the MTUI executable, then one on PATH.
 
 Each song is a single file with title, artist, album, cover and lyrics when available.
 Timed lyrics use LRC timestamps inside the lyrics tag. MP3 also includes
@@ -784,8 +778,9 @@ alone does not discard the pending report. YouTube account history must be
 enabled for writes to appear. Pending reports are only delivered under the
 credentials present when the track started. A credential change or upgrade
 from a version without that binding retires older pending reports. The local
-listening journal is retained. Silent session renewal keeps the current song
-and queue playing while refreshing account data. Logout and account changes clear the current
+listening journal is retained. Signing in again to
+the same account keeps the current song and queue playing while refreshing account
+data. Logout and account changes clear the current
 playback and browsing view so the next session cannot see the previous account's
 tracks.
 

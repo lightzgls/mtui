@@ -87,8 +87,8 @@ fn shutdown_interrupts_stream_opening_before_any_audio_arrives() {
     let active_stream = player.active_stream.clone();
     let (done_tx, done) = channel();
     let worker = thread::spawn(move || {
-        let runtime = PlaybackRuntime { runtime: runtime(), active_stream };
-        done_tx.send(open_stream(&runtime, &url, false).map(|_| ())).unwrap();
+        let runtime = PlaybackRuntime::new(runtime(), active_stream);
+        done_tx.send(open_stream(&runtime, &url, Duration::ZERO, false).map(|_| ())).unwrap();
     });
     ready.recv_timeout(Duration::from_secs(2)).unwrap();
     player.send(Command::Shutdown).unwrap();
@@ -166,13 +166,6 @@ fn stalled_middle_seeks_allow_another_song_stop_and_shutdown_in_the_same_session
     stall();
     player.send(Command::Seek(Duration::from_secs(1))).unwrap();
     wait(&|| player.snapshot().state == PlayState::Playing && player.snapshot().position >= Duration::from_secs(1));
-    assert!(player.snapshot().error.is_none());
-
-    // A different representation arriving during the seek restarts its
-    // preparation, rather than waiting for the very worker it needs to free.
-    stall();
-    player.send(Command::ArmReplacement { id: "capped".into(), url: format!("{base}/valid"), format: AudioFormat { itag: Some(140) } }).unwrap();
-    wait(&|| player.snapshot().state == PlayState::Playing && player.snapshot().position >= Duration::from_secs(8));
     assert!(player.snapshot().error.is_none());
 
     // A newer track must cancel the seek, not wait for its recovery URL.

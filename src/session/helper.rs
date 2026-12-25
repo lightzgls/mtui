@@ -3,6 +3,11 @@
 //! This module is compiled into the Unix companion executable and into the
 //! Windows player. Keep it independent of MTUI's other modules: that boundary
 //! is what lets the ordinary Unix player avoid linking the webview runtime.
+//!
+//! A webview is a whole browser, and YouTube Music alone makes it take several
+//! hundred megabytes. So the window opens Google's form directly, and when that
+//! leads back to Music, a tiny page of the same site is opened in its place.
+//! The full page is only opened if that does not work out.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -17,42 +22,100 @@ use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::WindowBuilder;
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
-use super::protocol;
-
 const MUSIC: &str = "https://music.youtube.com/";
-const POLL: Duration = Duration::from_secs(1);
-/// Give response cookies a moment to land after the main Music document has
-/// finished. Reading the profile immediately can return the snapshot that made
-/// recovery necessary instead of the cookies from the page that just loaded.
+const TINY: &str = "https://music.youtube.com/robots.txt";
+/// The address behind Music's own "Sign in" button.
+const SIGN_IN: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
+const POLL: Duration = Duration::from_millis(250);
+/// Give response cookies a moment to land after a Music document has
+/// finished. Reading the profile immediately can return the expired cookies
+/// that made signing in again necessary instead of those from this page.
 const COOKIE_SETTLE: Duration = Duration::from_millis(500);
-/// A recovery starts out of sight because a healthy persistent profile can
-/// renew itself without asking anything of the user. If navigation stalls or
-/// lands outside Music, reveal it so an actual Google reauthentication is not
-/// hidden behind the player.
-const RECOVERY_REVEAL: Duration = Duration::from_secs(8);
-const SILENT_TIMEOUT: Duration = Duration::from_secs(45);
-const LOGIN_CHECK: &str = "(() => { const c = window.ytcfg; const v = c && c.get && c.get('LOGGED_IN'); return typeof v === 'boolean' ? v : null; })()";
+/// How long the tiny page may take to say whether the sign-in worked.
+const PATIENCE: Duration = Duration::from_secs(12);
+/// Asks what the full page would say about the session, without showing it.
+/// The answer arrives later, so this is asked again until it is there.
+const TINY_CHECK: &str = r#"(() => {
+    if (window.mtuiAnswer === undefined) {
+        window.mtuiAnswer = null;
+        document.title = 'YouTube Music';
+        document.body.textContent = 'Finishing sign-in…';
+        fetch('/', { cache: 'no-store' }).then(page => page.text()).then(page => {
+            const found = page.match(/"LOGGED_IN":\s*(true|false)/);
+            window.mtuiAnswer = found ? found[1] === 'true' : 'unknown';
+        }).catch(() => { window.mtuiAnswer = 'unknown'; });
+    }
+    return window.mtuiAnswer;
+})()"#;
+const FULL_CHECK: &str = "(() => { const c = window.ytcfg; const v = c && c.get && c.get('LOGGED_IN'); return typeof v === 'boolean' ? v : null; })()";
 
-pub fn run(profile: PathBuf, recover: bool, silent: bool) -> Result<String> {
+/// Which page of Music the window is allowed to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Tiny,
+    Full,
+}
+
+/// What a page said about the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    SignedIn,
+    SignedOut,
+    Unknown,
+}
+
+fn answer(raw: &str) -> Option<Answer> {
+    match raw.trim() {
+        "true" => Some(Answer::SignedIn),
+        "false" => Some(Answer::SignedOut),
+        "\"unknown\"" => Some(Answer::Unknown),
+        // Still loading.
+        _ => None,
+    }
+}
+
+/// Whether the window should open the full page now.
+///
+/// It says why a session is refused and lets people deal with whatever else
+/// Google wants, for example consent to cookies.
+fn needs_full_page(page: Page, answer: Option<Answer>, waited: Duration) -> bool {
+    page == Page::Tiny && match answer {
+        Some(Answer::SignedIn) => false,
+        Some(Answer::SignedOut | Answer::Unknown) => true,
+        None => waited > PATIENCE,
+    }
+}
+
+pub fn run(profile: PathBuf) -> Result<String> {
     std::fs::create_dir_all(&profile)
         .with_context(|| format!("could not create {}", profile.display()))?;
 
     let mut event_loop = EventLoopBuilder::new().build();
     let window = WindowBuilder::new()
         .with_title("MTUI - Sign in to YouTube Music")
-        .with_inner_size(LogicalSize::new(980.0, 720.0))
-        .with_min_inner_size(LogicalSize::new(640.0, 520.0))
-        .with_visible(!recover && !silent)
+        .with_inner_size(LogicalSize::new(520.0, 680.0))
+        .with_min_inner_size(LogicalSize::new(400.0, 480.0))
         .build(&event_loop)
         .context("could not create the YouTube Music sign-in window")?;
     let mut context = WebContext::new(Some(profile));
     let loaded_at = Rc::new(Cell::new(None));
     let page_generation = Rc::new(Cell::new(0_u64));
+    let page = Rc::new(Cell::new(Page::Tiny));
+    // Set when the form is done and leads to Music.
+    let arrived = Rc::new(Cell::new(false));
     let page_loaded_at = Rc::clone(&loaded_at);
     let navigation_generation = Rc::clone(&page_generation);
+    let (allowed, returning) = (Rc::clone(&page), Rc::clone(&arrived));
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_devtools(false)
         .with_hotkeys_zoom(false)
+        .with_navigation_handler(move |url| {
+            let instead = leaves_the_form(allowed.get(), &url);
+            if instead {
+                returning.set(true);
+            }
+            !instead
+        })
         .with_on_page_load_handler(move |event, url| {
             if matches!(event, PageLoadEvent::Started) {
                 page_loaded_at.set(None);
@@ -61,6 +124,12 @@ pub fn run(profile: PathBuf, recover: bool, silent: bool) -> Result<String> {
                 page_loaded_at.set(Some(Instant::now()));
             }
         });
+    // A form needs no graphics processor, and doing without saves about 60 MB.
+    #[cfg(windows)]
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        builder.with_additional_browser_args("--disable-gpu")
+    };
     #[cfg(target_os = "linux")]
     let webview = {
         use tao::platform::unix::WindowExtUnix;
@@ -78,72 +147,61 @@ pub fn run(profile: PathBuf, recover: bool, silent: bool) -> Result<String> {
         .build(&window)
         .context("could not start the system webview")?;
     webview
-        .load_url(MUSIC)
-        .context("could not open YouTube Music")?;
+        .load_url(SIGN_IN)
+        .context("could not open the Google sign-in page")?;
 
     let outcome: Rc<RefCell<Option<Result<String>>>> = Rc::new(RefCell::new(None));
     let result = Rc::clone(&outcome);
-    let started = Instant::now();
-    let mut visible = !recover && !silent;
-    let (checked_tx, checked_rx) = std::sync::mpsc::channel::<(u64, Option<bool>)>();
+    let (checked_tx, checked_rx) = std::sync::mpsc::channel::<(u64, Option<Answer>)>();
     let mut checking = None;
-    let mut authenticated = None;
+    let mut answered = None;
+    let mut arrived_at = None;
     event_loop.run_return(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + POLL);
         match event {
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 let now = Instant::now();
-                let current_url = webview.url().unwrap_or_default();
-                while let Ok((generation, logged_in)) = checked_rx.try_recv() {
+                if arrived.take() {
+                    (arrived_at, answered) = (Some(now), None);
+                    let _ = webview.load_url(TINY);
+                    return;
+                }
+                while let Ok((generation, found)) = checked_rx.try_recv() {
                     if generation == page_generation.get() {
                         checking = None;
-                        authenticated = logged_in.map(|value| (generation, value));
+                        answered = found.map(|answer| (generation, answer));
                     }
                 }
-                if silent && now.duration_since(started) >= SILENT_TIMEOUT {
-                    *result.borrow_mut() = Some(Err(anyhow::anyhow!(
-                        "Automatic session renewal could not verify sign-in; retrying later."
-                    )));
-                    *control_flow = ControlFlow::Exit;
-                } else if silent && now.duration_since(started) >= RECOVERY_REVEAL && is_google_sign_in_url(&current_url) {
-                    *result.borrow_mut() = Some(Err(anyhow::anyhow!(protocol::SIGN_IN_REQUIRED)));
-                    *control_flow = ControlFlow::Exit;
-                } else if ready_to_capture(loaded_at.get(), now) && is_music_url(&current_url) {
+                // An earlier page's answer says nothing about this one.
+                answered = answered.filter(|(generation, _)| *generation == page_generation.get());
+                let answer_now = answered.map(|(_, answer)| answer);
+                let waited = arrived_at.map_or(Duration::ZERO, |at| now.duration_since(at));
+                if needs_full_page(page.get(), answer_now, waited) {
+                    page.set(Page::Full);
+                    answered = None;
+                    let _ = webview.load_url(MUSIC);
+                    return;
+                }
+                if !ready_to_capture(loaded_at.get(), now) || !is_music_url(&webview.url().unwrap_or_default()) {
+                    return;
+                }
+                if answer_now != Some(Answer::SignedIn) {
                     let generation = page_generation.get();
-                    let verified = authenticated.filter(|(page, _)| *page == generation).map(|(_, value)| value);
-                    if verified != Some(true) {
-                        if silent && verified == Some(false) && now.duration_since(started) >= RECOVERY_REVEAL {
-                            *result.borrow_mut() = Some(Err(anyhow::anyhow!(protocol::SIGN_IN_REQUIRED)));
-                            *control_flow = ControlFlow::Exit;
-                            return;
-                        }
-                        if checking != Some(generation) {
-                            checking = Some(generation);
-                            let tx = checked_tx.clone();
-                            if webview.evaluate_script_with_callback(LOGIN_CHECK, move |raw| {
-                                let logged_in = serde_json::from_str::<Option<bool>>(&raw).ok().flatten();
-                                let _ = tx.send((generation, logged_in));
-                            }).is_err() {
-                                checking = None;
-                            }
-                        }
-                        if verified == Some(false) && !silent { reveal(&window, &mut visible); }
-                        return;
-                    }
-                    match capture(&webview) {
-                        Ok(Some(header)) => {
-                            *result.borrow_mut() = Some(Ok(header));
-                            *control_flow = ControlFlow::Exit;
-                        }
-                        Ok(None) if !silent => reveal(&window, &mut visible),
-                        Ok(None) => {},
-                        Err(error) => {
-                            *result.borrow_mut() = Some(Err(error));
-                            *control_flow = ControlFlow::Exit;
+                    if checking != Some(generation) {
+                        checking = Some(generation);
+                        let tx = checked_tx.clone();
+                        let check = if page.get() == Page::Tiny { TINY_CHECK } else { FULL_CHECK };
+                        if webview.evaluate_script_with_callback(check, move |raw| {
+                            let _ = tx.send((generation, answer(&raw)));
+                        }).is_err() {
+                            checking = None;
                         }
                     }
-                } else if recover && !silent && !visible && now.duration_since(started) >= RECOVERY_REVEAL {
-                    reveal(&window, &mut visible);
+                    return;
+                }
+                if let Some(captured) = capture(&webview).transpose() {
+                    *result.borrow_mut() = Some(captured);
+                    *control_flow = ControlFlow::Exit;
                 }
             }
             Event::WindowEvent {
@@ -168,23 +226,17 @@ fn is_music_url(url: &str) -> bool {
     url == MUSIC.trim_end_matches('/') || url.starts_with(MUSIC)
 }
 
-fn is_google_sign_in_url(url: &str) -> bool {
-    reqwest::Url::parse(url).ok().is_some_and(|url| {
-        url.scheme() == "https" && url.host_str() == Some("accounts.google.com")
-            && ["/v3/signin", "/signin", "/ServiceLogin"].iter().any(|path| url.path().starts_with(path))
-    })
+/// Whether `url` is where the form leads: to Music, or to YouTube itself if it
+/// could not pass the session on. The tiny page is opened instead of either.
+fn leaves_the_form(allowed: Page, url: &str) -> bool {
+    let youtube = url.strip_prefix("https://www.youtube.com").is_some_and(|rest| {
+        matches!(rest.split(['?', '#']).next(), Some("" | "/" | "/oops"))
+    });
+    allowed == Page::Tiny && url != TINY && (is_music_url(url) || youtube)
 }
 
 fn ready_to_capture(loaded_at: Option<Instant>, now: Instant) -> bool {
     loaded_at.is_some_and(|loaded| now.duration_since(loaded) >= COOKIE_SETTLE)
-}
-
-fn reveal(window: &tao::window::Window, visible: &mut bool) {
-    if !*visible {
-        window.set_visible(true);
-        window.set_focus();
-        *visible = true;
-    }
 }
 
 fn capture(webview: &wry::WebView) -> Result<Option<String>> {
@@ -213,15 +265,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interactive_recovery_requires_a_real_google_sign_in_page() {
-        assert!(is_google_sign_in_url("https://accounts.google.com/v3/signin/challenge/pwd"));
-        assert!(is_google_sign_in_url("https://accounts.google.com/ServiceLogin?service=youtube"));
-        for url in [MUSIC, "https://accounts.google.com/", "https://accounts.google.com.evil.example/signin", "http://accounts.google.com/signin", "about:blank"] {
-            assert!(!is_google_sign_in_url(url));
-        }
-    }
-
-    #[test]
     fn waits_for_a_cookie_that_can_sign_music_requests() {
         assert!(!has_signing_cookie("YSC=x; PREF=y"));
         assert!(has_signing_cookie("YSC=x; SAPISID=secret"));
@@ -236,8 +279,49 @@ mod tests {
         assert!(!ready_to_capture(Some(now), now));
         assert!(ready_to_capture(Some(now - COOKIE_SETTLE), now));
         assert!(is_music_url(MUSIC));
+        assert!(is_music_url(TINY));
         assert!(is_music_url("https://music.youtube.com/library"));
         assert!(!is_music_url("https://accounts.google.com/"));
         assert!(!is_music_url("https://music.youtube.com.evil.example/"));
+    }
+
+    #[test]
+    fn a_tiny_page_opens_in_place_of_music_until_the_full_one_is_needed() {
+        for url in [
+            MUSIC,
+            "https://music.youtube.com",
+            "https://music.youtube.com/?cbrd=1",
+            "https://www.youtube.com/",
+            "https://www.youtube.com/?app=desktop",
+            "https://www.youtube.com/oops",
+        ] {
+            assert!(leaves_the_form(Page::Tiny, url), "{url}");
+            assert!(!leaves_the_form(Page::Full, url), "{url}");
+        }
+        for url in [
+            TINY,
+            SIGN_IN,
+            "https://www.youtube.com/signin?next=https%3A%2F%2Fmusic.youtube.com%2F",
+            "https://www.youtube.com.evil.example/",
+            "https://accounts.youtube.com/accounts/SetSID",
+            "https://consent.youtube.com/m",
+        ] {
+            assert!(!leaves_the_form(Page::Tiny, url), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_full_page_opens_when_the_tiny_one_cannot_confirm_the_session() {
+        assert_eq!(answer("true"), Some(Answer::SignedIn));
+        assert_eq!(answer("false"), Some(Answer::SignedOut));
+        assert_eq!(answer("\"unknown\""), Some(Answer::Unknown));
+        assert_eq!(answer("null"), None);
+        let soon = Duration::from_secs(1);
+        assert!(!needs_full_page(Page::Tiny, None, soon));
+        assert!(!needs_full_page(Page::Tiny, Some(Answer::SignedIn), PATIENCE * 2));
+        assert!(needs_full_page(Page::Tiny, Some(Answer::SignedOut), soon));
+        assert!(needs_full_page(Page::Tiny, Some(Answer::Unknown), soon));
+        assert!(needs_full_page(Page::Tiny, None, PATIENCE * 2));
+        assert!(!needs_full_page(Page::Full, Some(Answer::SignedOut), PATIENCE * 2), "it is already open");
     }
 }

@@ -139,7 +139,7 @@ tests. Record OS/base-image versions and test logs. Separately test graphical
 sign-in, real audio, foreground terminal input after restart, and Windows tray
 behavior on desktop systems; headless container tests cannot certify those.
 
-Download-size claims should distinguish app assets from first-launch tools,
+Download-size claims should distinguish app assets from
 system libraries, package metadata, and possible OS upgrades. State the measured
 date and base image. Do not present Ubuntu Desktop's total as the total for every
 distribution or equate download size with installed disk usage.

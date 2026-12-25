@@ -250,7 +250,7 @@ impl App {
             KeyCode::Enter => self.open_card(),
             KeyCode::Char('r') => self.refresh_home(),
             KeyCode::Char('/') | KeyCode::Char('i') => self.begin_search(),
-            KeyCode::Char('M') => self.begin_music_sign_in(false),
+            KeyCode::Char('M') => self.begin_music_sign_in(),
             KeyCode::Char('P') | KeyCode::Char('p') => self.open_player(),
             KeyCode::Char('B') => self.background(),
             KeyCode::Char('D') => self.toggle_presence(),

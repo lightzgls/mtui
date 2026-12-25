@@ -43,9 +43,12 @@ pub(crate) fn fixture() -> (App, TestDriver, Receiver<Request>) {
     (app, driver, requests)
 }
 
+/// Names the folder of a test that may save settings.
+pub(crate) const CONFIG_ROOT: &str = "MTUI_TEST_CONFIG_ROOT";
+
 // Run settings writes in a child so parallel tests keep their own environment.
 pub(crate) fn isolated_config(test: &str) -> Option<std::path::PathBuf> {
-    const CHILD: &str = "MTUI_TEST_CONFIG_ROOT";
+    const CHILD: &str = CONFIG_ROOT;
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -67,24 +70,26 @@ pub(crate) fn isolated_config(test: &str) -> Option<std::path::PathBuf> {
 }
 
 #[test]
-fn giving_yt_dlp_the_account_is_a_remembered_choice_that_starts_off() {
+fn age_restricted_songs_play_unless_turned_off_and_that_is_remembered() {
     use crate::app::controls::preferences::{Intent, Setting};
-    if isolated_config("giving_yt_dlp_the_account_is_a_remembered_choice_that_starts_off").is_none() { return; }
+    if isolated_config("age_restricted_songs_play_unless_turned_off_and_that_is_remembered").is_none() { return; }
     let (mut app, _driver, _requests) = fixture();
-    let age = "Sign in to confirm your age. Use --cookies for the authentication.";
-    assert!(!app.source.account_fallback());
-    assert!(app.record_playback_failure(age).contains("in Settings"));
+    let age = "Sign in to confirm your age";
+    app.source.set_age_restricted_songs(config::Settings::load().age_restricted_songs);
+    assert!(app.source.age_restricted_songs());
+    assert!(!app.record_playback_failure(age).contains("Settings"), "it is already on");
+    assert!(app.record_playback_failure(crate::source::worker::AGE_NEEDS_ACCOUNT).contains("press M"));
+    assert!(app.record_playback_failure("this age-restricted song could not be unlocked: YouTube's player script takes too long").contains("age-restricted"));
 
     app.open_settings();
-    app.handle_preferences_intent(Intent::Activate(Setting::AccountFallback));
-    assert!(app.source.account_fallback());
-    assert!(config::Settings::load().account_fallback);
-    assert!(app.preferences().notice.as_ref().unwrap().0.contains("may ban"));
-    assert!(!app.record_playback_failure(age).contains("Settings"), "it is already on");
+    app.handle_preferences_intent(Intent::Activate(Setting::AgeRestrictedSongs));
+    assert!(!app.source.age_restricted_songs());
+    assert!(!config::Settings::load().age_restricted_songs);
+    assert!(app.record_playback_failure(age).contains("in Settings"));
 
-    app.handle_preferences_intent(Intent::Activate(Setting::AccountFallback));
-    assert!(!app.source.account_fallback());
-    assert!(!config::Settings::load().account_fallback);
+    app.handle_preferences_intent(Intent::Activate(Setting::AgeRestrictedSongs));
+    assert!(app.source.age_restricted_songs());
+    assert!(config::Settings::load().age_restricted_songs);
 }
 
 #[test]
@@ -224,52 +229,25 @@ fn download_folder_saves_rescans_and_resets() {
 }
 
 #[test]
-fn startup_restores_saved_session_before_home() {
-    let Some(_) = isolated_config("startup_restores_saved_session_before_home") else { return };
-    let launch = || {
-        let (player, _driver) = Player::for_test();
-        let (source, requests) = SourceWorker::for_test();
-        let mut app = App::with_services(
-            player, source, Graphics::blocks(), config::Settings::default(),
-            Vec::new(), Presence::for_test(),
-        );
-        app.start_home();
-        app.tick_session();
-        (app, requests)
-    };
-    let (_, guest) = launch();
-    assert!(matches!(guest.try_recv(), Ok(Request::PersonalHome { .. })));
-
+fn startup_asks_for_home_and_never_starts_a_browser() {
+    let Some(_) = isolated_config("startup_asks_for_home_and_never_starts_a_browser") else { return };
     std::fs::create_dir_all(config::dir().unwrap().join("webview")).unwrap();
-    config::Import {
-        browser: "MTUI WebView2".into(),
-        header: "SAPISID=fixture".into(),
-        at: crate::source::sapisid::unix_now(),
-    }.save().unwrap();
-    let (mut app, requests) = launch();
+    // As old as it gets: earlier versions renewed this one at every launch.
+    config::Import { browser: "MTUI WebView2".into(), header: "SAPISID=fixture".into(), at: 1, renewed: 0 }.save().unwrap();
+    let (player, _driver) = Player::for_test();
+    let (source, requests) = SourceWorker::for_test();
+    let mut app = App::with_services(
+        player, source, Graphics::blocks(), config::Settings::default(),
+        Vec::new(), Presence::for_test(),
+    );
+    app.request_home();
+    app.tick_session();
     let startup: Vec<_> = requests.try_iter().collect();
-    assert!(!startup.iter().any(|r| matches!(r, Request::PersonalHome { .. })),
-        "Home raced ahead of saved session restoration");
-    assert!(startup.iter().any(|r| matches!(r, Request::RenewMusicSession)));
-    assert!(app.home_pending);
-    app.apply(Response::SessionRenewed {
-        generation: app.source.session_generation(), result: Ok(()),
-    });
-    assert!(requests.try_iter().any(|r| matches!(r, Request::PersonalHome { .. })));
-
-    // A recent success permits a fresh launch, a failure keeps its cooldown.
-    let (mut app, requests) = launch();
-    assert!(matches!(requests.try_recv(), Ok(Request::RenewMusicSession)));
-    app.apply(Response::SessionRenewed {
-        generation: app.source.session_generation(),
-        result: Err(crate::session::RenewalFailure::Temporary("offline".into())),
-    });
-    assert!(matches!(requests.try_recv(), Ok(Request::PersonalHome { .. })));
-    let (_, cooldown) = launch();
-    assert!(matches!(cooldown.try_recv(), Ok(Request::PersonalHome { .. })));
+    assert!(startup.iter().any(|r| matches!(r, Request::PersonalHome { .. })));
+    assert!(!startup.iter().any(|r| matches!(r, Request::MusicSignIn)));
 }
 
-fn track(index: usize) -> Track {
+pub(super) fn track(index: usize) -> Track {
     Track {
         id: format!("song-{index}"), title: format!("Song {index}"), uploader: "Artist".into(),
         duration: Some(Duration::from_secs(240)), album: None, artist_ref: None, additional_artists: Vec::new(),
@@ -1930,7 +1908,7 @@ fn home_order_refresh_and_grid_input_keep_the_selected_song() {
 fn the_saved_home_stays_up_until_a_fresh_one_arrives() {
     let Some(_) = isolated_config("the_saved_home_stays_up_until_a_fresh_one_arrives") else { return };
     let sign_in = |header: &str| config::Import {
-        browser: "MTUI WebView2".into(), header: header.into(), at: crate::source::sapisid::unix_now(),
+        browser: "MTUI WebView2".into(), header: header.into(), at: crate::source::sapisid::unix_now(), renewed: 0,
     }.save().unwrap();
     let shelf = |title: &str| vec![Shelf { title: title.into(), cards: Vec::new() }];
     let titles = |app: &App| app.home.iter().map(|shelf| shelf.title.clone()).collect::<Vec<_>>();
@@ -1942,12 +1920,13 @@ fn the_saved_home_stays_up_until_a_fresh_one_arrives() {
     app.status = "kept".into();
     app.show_saved_home(shelf("Saved"));
     assert_eq!(app.status, "kept");
-    app.start_home();
+    app.request_home();
     assert!(app.home_pending);
 
-    // Renewal rotates cookies, but it is still the same account.
+    // Signing in again brings new cookies, but it is still the same account.
+    app.begin_music_sign_in();
     sign_in("SAPISID=me; SIDCC=new");
-    app.apply(Response::SessionRenewed { generation: app.source.session_generation(), result: Ok(()) });
+    app.apply(Response::CookiesImported { generation: app.source.session_generation(), browser: "fixture".into() });
     assert_eq!(titles(&app), ["Saved"]);
     assert!(requests.try_iter().any(|r| matches!(r, Request::PersonalHome { .. })));
 
@@ -1959,11 +1938,11 @@ fn the_saved_home_stays_up_until_a_fresh_one_arrives() {
     app.apply(Response::Home { generation: app.home_generation, shelves: shelf("Fresh") });
     assert_eq!(titles(&app), ["Fresh"]);
 
-    // A renewal that ends up on another account must not keep it.
+    // Another account must not keep it.
     app.show_saved_home(shelf("Saved"));
-    app.begin_renewal_for_test();
+    app.begin_music_sign_in();
     sign_in("SAPISID=someone-else");
-    app.apply(Response::SessionRenewed { generation: app.source.session_generation(), result: Ok(()) });
+    app.apply(Response::CookiesImported { generation: app.source.session_generation(), browser: "fixture".into() });
     assert!(app.home.is_empty());
 }
 
@@ -1973,7 +1952,7 @@ fn logging_out_deletes_the_saved_home() {
     use crate::source::catalog::saved_home;
     let shelves = vec![Shelf { title: "Private".into(), cards: Vec::new() }];
     config::Import {
-        browser: "MTUI WebView2".into(), header: "SAPISID=me".into(), at: crate::source::sapisid::unix_now(),
+        browser: "MTUI WebView2".into(), header: "SAPISID=me".into(), at: crate::source::sapisid::unix_now(), renewed: 0,
     }.save().unwrap();
     saved_home::save(shelves, config::Cookies::active_account_key(), || true).unwrap();
     assert!(saved_home::load().is_some());
@@ -2227,34 +2206,30 @@ fn a_stale_resolve_cannot_consume_the_new_tracks_deferred_seek() {
 
 #[test]
 fn recovery_answers_match_the_current_play_and_cannot_restart_after_stop() {
-    for replacement in [false, true] {
-        let (mut app, driver, _requests) = fixture();
-        app.play_track(track(1), false);
-        resolve(&mut app, 1);
-        driver.commands.try_iter().for_each(drop);
-        let answer = |index| if replacement {
-            Response::Replacement { id: track(index).id, stream: Ok(resolved_stream(index)) }
-        } else {
-            Response::Resolved { id: track(index).id, title: track(index).title, stream: Ok(resolved_stream(index)) }
-        };
-        let from = Duration::from_secs(58);
-        driver.events.send(PlayerEvent::NeedsUrl { id: track(1).id, from }).unwrap();
-        app.poll_player();
-        app.apply(answer(0));
-        assert!(app.playback.is_recovering());
-        assert!(driver.commands.try_recv().is_err());
-        app.apply(answer(1));
-        let commands: Vec<_> = driver.commands.try_iter().collect();
-        assert!(matches!(commands.as_slice(), [Command::Resume { from: position, .. }] if *position == from), "{commands:?}");
-        assert!(!app.playback.is_recovering());
-        driver.events.send(PlayerEvent::NeedsUrl { id: track(1).id, from }).unwrap();
-        app.poll_player();
-        app.stop();
-        app.apply(answer(1));
-        assert!(matches!(driver.commands.try_iter().collect::<Vec<_>>().as_slice(), [Command::Stop]));
-        assert!(app.playback.listening_track().is_none());
-        assert!(!app.playback.is_recovering());
-    }
+    let (mut app, driver, _requests) = fixture();
+    app.play_track(track(1), false);
+    resolve(&mut app, 1);
+    driver.commands.try_iter().for_each(drop);
+    let answer = |index| Response::Resolved {
+        id: track(index).id, title: track(index).title, stream: Ok(resolved_stream(index)),
+    };
+    let from = Duration::from_secs(58);
+    driver.events.send(PlayerEvent::NeedsUrl { id: track(1).id, from }).unwrap();
+    app.poll_player();
+    app.apply(answer(0));
+    assert!(app.playback.is_recovering());
+    assert!(driver.commands.try_recv().is_err());
+    app.apply(answer(1));
+    let commands: Vec<_> = driver.commands.try_iter().collect();
+    assert!(matches!(commands.as_slice(), [Command::Resume { from: position, .. }] if *position == from), "{commands:?}");
+    assert!(!app.playback.is_recovering());
+    driver.events.send(PlayerEvent::NeedsUrl { id: track(1).id, from }).unwrap();
+    app.poll_player();
+    app.stop();
+    app.apply(answer(1));
+    assert!(matches!(driver.commands.try_iter().collect::<Vec<_>>().as_slice(), [Command::Stop]));
+    assert!(app.playback.listening_track().is_none());
+    assert!(!app.playback.is_recovering());
 }
 
 // SEEK-04: Stop owns silence even when resolution succeeds afterwards.
@@ -2282,6 +2257,19 @@ fn clicking_the_end_of_an_unknown_duration_does_not_invent_a_seek() {
         resolve(&mut app, 0);
         assert!(driver.commands.try_iter().all(|cmd| !matches!(cmd, Command::Seek(_) | Command::SeekToEnd(_))));
     }
+}
+
+#[test]
+fn a_live_stream_cannot_be_skipped_through() {
+    let (mut app, driver, _requests) = fixture();
+    app.play_collection(0, false);
+    resolve(&mut app, 0);
+    *driver.snapshot.lock().unwrap() = Snapshot { state: PlayState::Playing, live: true, ..Default::default() };
+    while driver.commands.try_recv().is_ok() {}
+    app.seek_relative(10);
+    app.seek_relative(-10);
+    assert!(driver.commands.try_recv().is_err());
+    assert!(app.status.contains("live"));
 }
 
 // SEEK-06: zero-duration metadata and out-of-range pointers stay bounded.
@@ -2345,6 +2333,39 @@ fn the_next_song_is_prepared_once_near_the_end_of_the_current_one() {
     assert_eq!(next(&app).as_deref(), Some("song-1"));
     app.now.as_mut().unwrap().duration = None;
     assert_eq!(next(&app), None);
+}
+
+#[test]
+fn a_prepared_song_follows_without_asking_for_it_again() {
+    let stream = |name: &str| mtui_resolver::StreamUrl {
+        url: format!("https://example.com/{name}.m3u8"), expires_at: None, content_length: None,
+        format: mtui_resolver::AudioFormat { itag: Some(234) }, source: mtui_resolver::ResolveSource::Hls,
+    };
+    let resolves = |requests: &Receiver<Request>| requests.try_iter().filter(|request| matches!(request, Request::Resolve { .. })).count();
+    let (mut app, driver, requests) = fixture();
+    let earlier = Instant::now() - Duration::from_secs(3);
+    for prepared in ["song-1", "song-2"] {
+        queue(&mut app, RepeatMode::Off, 0);
+        state(&driver, PlayState::Playing, Duration::from_secs(239));
+        app.playback.should_prepare("song-1", earlier);
+        app.tick_playback();
+        assert_eq!(app.tick(Duration::from_secs(1)), Duration::from_millis(10));
+        driver.commands.try_iter().for_each(drop);
+        requests.try_iter().for_each(drop);
+
+        // An answer for a song that is no longer next is ignored.
+        app.apply_prepared(prepared, stream(prepared));
+        let ready = prepared == "song-1";
+        assert_eq!(driver.commands.try_iter().filter(|cmd| matches!(cmd, Command::Prepare { .. })).count(), usize::from(ready));
+
+        state(&driver, PlayState::Idle, Duration::ZERO);
+        app.tick_playback();
+        assert_eq!(resolves(&requests), usize::from(!ready));
+        let played = driver.commands.try_iter().any(|cmd| matches!(cmd, Command::Play { url, id, .. }
+            if id == "song-1" && url == "https://example.com/song-1.m3u8"));
+        assert_eq!((played, app.playback.is_loading()), (ready, !ready));
+        app.stop();
+    }
 }
 
 // SEEK-07: duplicate EOF observations cannot advance two tracks.

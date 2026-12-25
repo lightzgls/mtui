@@ -50,22 +50,23 @@ impl Session {
         Self::capture(Arc::new(AtomicU64::new(0)))
     }
 
-    pub fn cookies(&self) -> Result<&Cookies> {
+    /// The latest cookies of the account that the action was queued for.
+    pub fn cookies(&self) -> Result<Cookies> {
         let current = Cookies::available()?;
         if !same_session(
             self.expected,
             self.generation.load(Ordering::SeqCst),
-            self.cookies.header(),
-            current.as_ref().map(Cookies::header),
+            &self.cookies.account_key(),
+            current.as_ref().map(Cookies::account_key).as_deref(),
         ) {
             bail!("Your account changed while this action was waiting. Try again.");
         }
-        Ok(&self.cookies)
+        Ok(current.expect("the account was just compared"))
     }
 }
 
-fn same_session(expected: u64, actual: u64, header: &str, current: Option<&str>) -> bool {
-    expected == actual && current == Some(header)
+fn same_session(expected: u64, actual: u64, account: &str, current: Option<&str>) -> bool {
+    expected == actual && current == Some(account)
 }
 
 #[cfg(test)]

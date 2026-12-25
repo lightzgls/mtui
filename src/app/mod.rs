@@ -87,10 +87,8 @@ pub enum SignIn {
     /// bar: the user is looking here, and the next thing they need is the retry
     /// key -- which this is the only place that offers.
     Failed { reason: String },
-    /// The shared YouTube Music profile is waiting for a valid session. During
-    /// automatic recovery it begins hidden and appears only if Google needs the
-    /// user to authenticate again.
-    Music { started: Instant, recovering: bool },
+    /// The sign-in window is open and waiting for a valid session.
+    Music { started: Instant },
 }
 
 pub struct App {
@@ -292,14 +290,13 @@ impl App {
             if let Some(shelves) = crate::source::catalog::saved_home::load() {
                 app.show_saved_home(shelves);
             }
-            app.start_home();
+            app.request_home();
         }
         if !app.scanning_music() { app.scan_music(); }
         app.remember_view = true;
         // Restored songs wait for the user, so nothing is downloading yet.
         std::thread::spawn(crate::source::local::remove_leftovers);
         app.watch_download_space();
-        app.watch_converter();
         app.restore_saved_downloads();
         app.updater.set_automatic(app.auto_update && cfg!(any(windows, target_os = "linux")));
         if crate::runtime::update::just_updated() && app.status.is_empty() {
@@ -317,7 +314,7 @@ impl App {
         output_devices: Vec<OutputDevice>,
         presence: Presence,
     ) -> Self {
-        source.set_account_fallback(settings.account_fallback);
+        source.set_age_restricted_songs(settings.age_restricted_songs);
         let output_device = settings.output_device.clone();
         let muted = settings.volume == 0.0;
         let volume_before_mute = if muted {

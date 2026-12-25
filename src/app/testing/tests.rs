@@ -5,9 +5,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::runtime::config;
 use crate::terminal::graphics::Graphics;
-use crate::player::{OutputDevice, Player};
+use crate::player::{Command, OutputDevice, PlayState, Player};
 use crate::source::catalog::artist::{ArtistPage, ArtistSong};
 use crate::source::cover::Cover;
+use crate::source::local::Format;
 use crate::source::catalog::home::{Card, Shelf, Target};
 use crate::source::youtube::watch::{Lyrics, QueuePage};
 use crate::source::worker::SourceWorker;
@@ -223,7 +224,7 @@ fn saved_playlist_clicks_load_tracks_in_the_real_app() {
         .collect();
     assert!(!cards.is_empty());
     let player = Player::spawn(0.0, None).unwrap();
-    let source = SourceWorker::spawn(crate::source::youtube::YouTube::default()).unwrap();
+    let source = SourceWorker::spawn().unwrap();
     let mut app = App::new(
         player,
         source,
@@ -316,12 +317,12 @@ fn displayed_menu_shortcuts_select_the_matching_enabled_command() {
         menu.shortcut_index(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::ALT)),
         None
     );
-    let account = Menu::new(MenuPage::Account, account_menu_items(false, false));
+    let account = Menu::new(MenuPage::Account, account_menu_items(false, false, false));
     assert_eq!(
         account.shortcut_index(KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT)),
         Some(0)
     );
-    let pending = Menu::new(MenuPage::Account, account_menu_items(false, true));
+    let pending = Menu::new(MenuPage::Account, account_menu_items(false, false, true));
     assert_eq!(
         pending.shortcut_index(KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT)),
         None
@@ -350,22 +351,23 @@ fn menu_navigation_skips_unavailable_player_commands() {
 
 #[test]
 fn logout_is_offered_only_for_a_connected_session() {
-    let disconnected = account_menu_items(false, false);
+    let disconnected = account_menu_items(false, false, false);
     assert_eq!(disconnected.len(), 1);
     assert_eq!(disconnected[0].label, "Connect YouTube Music");
 
-    let connected = account_menu_items(true, false);
+    let connected = account_menu_items(true, false, false);
     assert_eq!(connected.len(), 2);
     assert_eq!(connected[0].label, "Refresh YouTube Music session");
     assert_eq!(connected[1].label, "Log out of YouTube Music");
     assert!(connected[1].enabled);
 
-    let pending = account_menu_items(true, true);
+    let pending = account_menu_items(true, false, true);
     assert!(!pending[0].enabled);
     assert!(
         pending[1].enabled,
-        "logout must remain available during renewal"
+        "logout must remain available while signing in"
     );
+    assert_eq!(account_menu_items(true, true, false)[0].label, "Sign in to YouTube Music again");
 }
 
 #[test]
@@ -1229,4 +1231,193 @@ fn a_complete_continuation_page_fits_at_the_low_water_mark() {
     let page: Vec<Track> = (QUEUE_LOW..QUEUE_LOW + 60).map(numbered).collect();
     assert_eq!(now.absorb(page), 60);
     assert_eq!(now.remaining(), QUEUE_LOW - 1 + 60);
+}
+
+/// A listening session with everything the program does while playing: Home,
+/// covers, lyrics, drawing, skipping and seeking. Meant to run under
+/// `scripts/measure-memory.py`, which records the highest memory use of this
+/// process and of anything it starts.
+#[test]
+#[ignore = "hits YouTube and uses the audio device at volume 0 for a minute"]
+fn live_listening_session() {
+    let ids = std::env::var("MTUI_TEST_VIDEO_IDS").unwrap_or_else(|_| {
+        "kJQP7kiw5Fk,VhEoCOWUtcU,ZNGqBDRJgvo,dQw4w9WgXcQ,14OBXAjgj7U".into()
+    });
+    let first = crate::app::testing::scenarios::track(0);
+    let songs: Vec<Track> = ids
+        .split(',')
+        .map(|id| Track { id: id.into(), title: id.into(), duration: None, ..first.clone() })
+        .collect();
+    let player = Player::spawn(0.0, None).unwrap();
+    let mut app = App::new(player, SourceWorker::spawn().unwrap(), Graphics::blocks(), config::Settings::default());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 45)).unwrap();
+    let mut mouse = crate::ui::MouseMap::default();
+    let mut run = |app: &mut App, limit: Duration, done: &dyn Fn(&crate::player::Snapshot) -> bool| {
+        let started = Instant::now();
+        while started.elapsed() < limit {
+            app.poll_source();
+            app.tick_playback();
+            app.tick_page();
+            terminal.draw(|frame| crate::ui::render(frame, app, &mut mouse)).unwrap();
+            let snapshot = app.player.snapshot();
+            assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+            if done(&snapshot) {
+                return Some(started.elapsed());
+            }
+            std::thread::sleep(app.tick(Duration::from_millis(16)));
+        }
+        None
+    };
+    let never = |_: &crate::player::Snapshot| false;
+    let sounding = |from: u64| move |now: &crate::player::Snapshot| {
+        now.state == PlayState::Playing && now.position > Duration::from_secs(from) && now.position < Duration::from_secs(from + 5)
+    };
+    run(&mut app, Duration::from_secs(5), &never);
+    let wait = Duration::from_secs(12);
+    for song in &songs[..2] {
+        app.play_track(song.clone(), false);
+        println!("{}: sound after {:?}", song.id, run(&mut app, wait, &sounding(0)).expect("no sound"));
+        run(&mut app, Duration::from_secs(4), &never);
+        for target in [150, 20, 90] {
+            app.player.send(Command::Seek(Duration::from_secs(target))).unwrap();
+            println!("  seek to {target}s took {:?}", run(&mut app, wait, &sounding(target)).expect("no sound"));
+            run(&mut app, Duration::from_secs(1), &never);
+        }
+    }
+    // One song following another by itself.
+    let total = app.now.as_ref().unwrap().duration.unwrap();
+    let playing = app.now.as_ref().unwrap().video_id.clone();
+    app.player.send(Command::Seek(total.saturating_sub(Duration::from_secs(7)))).unwrap();
+    let heard = std::cell::Cell::new(Instant::now());
+    let next = std::cell::Cell::new(None);
+    run(&mut app, Duration::from_secs(15), &|now| {
+        if now.state == PlayState::Playing && now.position > Duration::from_secs(5) {
+            heard.set(Instant::now());
+        } else if now.state == PlayState::Playing && !now.position.is_zero() {
+            next.set(Some(heard.get().elapsed().saturating_sub(now.position)));
+        }
+        next.get().is_some()
+    }).expect("the next song did not start");
+    assert_ne!(app.now.as_ref().unwrap().video_id, playing);
+    println!("silence before the next song: {:?}", next.get().unwrap());
+    // Skipping faster than songs can start.
+    for song in songs.iter().cycle().take(12) {
+        app.play_track(song.clone(), false);
+        run(&mut app, Duration::from_millis(250), &never);
+    }
+    let last = songs.last().unwrap();
+    app.play_track(last.clone(), false);
+    println!("after skipping: sound after {:?}", run(&mut app, wait, &sounding(0)).expect("no sound"));
+    run(&mut app, Duration::from_secs(8), &never);
+}
+
+/// Follows live streams for long enough to hear what was added after the start.
+#[test]
+#[ignore = "hits YouTube and uses the audio device at volume 0 for a minute"]
+fn live_streams_are_followed() {
+    let ids = std::env::var("MTUI_TEST_LIVE_IDS").unwrap_or_else(|_| "rFZHOHl-L8A,Dx5qFachd3A".into());
+    let first = crate::app::testing::scenarios::track(0);
+    let player = Player::spawn(0.0, None).unwrap();
+    let mut app = App::new(player, SourceWorker::spawn().unwrap(), Graphics::blocks(), config::Settings::default());
+    for id in ids.split(',') {
+        app.play_track(Track { id: id.into(), title: id.into(), duration: None, ..first.clone() }, false);
+        let (started, mut sound, mut stuck) = (Instant::now(), None, Duration::ZERO);
+        let mut last = (Duration::ZERO, Instant::now());
+        while started.elapsed() < Duration::from_secs(50) {
+            app.poll_source();
+            app.tick_playback();
+            let now = app.player.snapshot();
+            assert!(now.error.is_none(), "{:?}", now.error);
+            if now.position > last.0 {
+                sound.get_or_insert_with(|| started.elapsed());
+                last = (now.position, Instant::now());
+            } else if sound.is_some() {
+                stuck = stuck.max(last.1.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let now = app.player.snapshot();
+        println!("{id}: sound after {sound:?}, played {:?}, longest pause {stuck:?}", now.position);
+        assert!(now.live && now.state == PlayState::Playing);
+        assert!(now.position > Duration::from_secs(40), "it stopped after what was ready at the start");
+        assert!(stuck < Duration::from_millis(500));
+    }
+}
+
+/// The most MTUI ever does at once: a song plays while three others are saved,
+/// in every format. Meant for `scripts/measure-memory.py`, like the one above.
+#[test]
+#[ignore = "downloads eight songs into MTUI_MUSIC_DIR; needs the audio device"]
+fn live_downloads_while_playing() {
+    assert!(std::env::var_os("MTUI_MUSIC_DIR").is_some());
+    let player = Player::spawn(0.0, None).unwrap();
+    let mut app = App::new(player, SourceWorker::spawn().unwrap(), Graphics::blocks(), config::Settings::default());
+    let song = crate::app::testing::scenarios::track(0);
+    app.results = vec![song.clone()];
+    app.play_track(Track { id: "kJQP7kiw5Fk".into(), title: "playing".into(), duration: None, ..song }, false);
+    app.downloads.parallel = 3;
+    // The first is nine minutes long, which makes a FLAC of about 100 MB.
+    app.queue_real_downloads(&["VhEoCOWUtcU", "ZNGqBDRJgvo", "dQw4w9WgXcQ"], Format::Flac);
+    app.queue_real_downloads(&["14OBXAjgj7U", "aqz-KE-bpKQ", "9bZkp7q19f0"], Format::Mp3);
+    app.queue_real_downloads(&["eRsGyueVLvQ", "RgKAFK5djSk"], Format::M4a);
+    let started = Instant::now();
+    let mut most = 0;
+    while app.download_stoppable() && started.elapsed() < Duration::from_secs(150) {
+        app.poll_source();
+        app.tick_playback();
+        app.poll_downloads();
+        most = most.max(app.download_snapshot().active);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let snap = app.download_snapshot();
+    println!("{} saved and {} failed in {:?}, {most} at once: {}", snap.done, snap.failed, started.elapsed(), app.status);
+    assert_eq!((snap.done, snap.failed, most), (8, 0, 3));
+    assert!(app.player.snapshot().error.is_none());
+    let library = crate::source::local::scan().unwrap();
+    for entry in library.saved.values() {
+        println!("  {} {:.1} MB, {}", entry.track.id, entry.bytes as f64 / 1e6, entry.path.file_name().unwrap().to_string_lossy());
+    }
+    assert_eq!(library.saved.len(), 8);
+}
+
+// Makes one request with the account that is signed in on this computer. Uses
+// the player alone, so that nothing is added to the listening history.
+#[test]
+#[ignore = "asks YouTube for an age-restricted song with the saved account"]
+fn age_restricted_songs_play() {
+    use mtui_resolver::{Account, ResolveRequest, Resolver};
+    let id = std::env::var("MTUI_TEST_AGE_ID").unwrap_or_else(|_| "HtVdAasjOgU".into());
+    let cookies = config::Cookies::available().unwrap().expect("sign in to MTUI first");
+    let script = std::env::temp_dir().join("mtui-test-player-script.js");
+    let account = Account { cookies: cookies.header(), sapisid: cookies.sapisid(), script: &script };
+    let kept = script.exists();
+    let mut resolver = Resolver::new().unwrap();
+    let started = Instant::now();
+    let stream = resolver.resolve_as(&account, ResolveRequest::new(&id), &|| false).unwrap();
+    println!("found in {:?} (script kept: {kept}), itag {:?}", started.elapsed(), stream.format.itag);
+
+    let player = Player::spawn(0.0, None).unwrap();
+    player.send(Command::Play { url: stream.url, format: stream.format, title: id.clone(), id }).unwrap();
+    let follow = |what: &str, from: Duration, listen: Duration| {
+        let started = Instant::now();
+        let (mut sound, mut last, mut stuck) = (None, (Duration::ZERO, Instant::now()), Duration::ZERO);
+        while sound.is_none_or(|sound| started.elapsed() < sound + listen) {
+            let now = player.snapshot();
+            assert!(now.error.is_none(), "{:?}", now.error);
+            assert!(started.elapsed() < Duration::from_secs(20) + listen, "{what}: no sound");
+            if now.state == PlayState::Playing && now.position > from && now.position != last.0 {
+                if sound.is_none() { sound = Some(started.elapsed()); } else { stuck = stuck.max(last.1.elapsed()); }
+                last = (now.position, Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("{what}: sound after {sound:?}, longest pause {stuck:?}, now at {:?}", last.0);
+        assert!(stuck < Duration::from_millis(500));
+    };
+    follow("start", Duration::ZERO, Duration::from_secs(12));
+    for at in [70, 30] {
+        let at = Duration::from_secs(at);
+        player.send(Command::Seek(at)).unwrap();
+        follow(&format!("skip to {at:?}"), at, Duration::from_secs(8));
+    }
 }

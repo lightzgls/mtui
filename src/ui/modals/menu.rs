@@ -390,7 +390,7 @@ mod tests {
         let (buf, mouse) = drawn(
             MenuPage::Account,
             0,
-            &account_menu_items(false, false),
+            &account_menu_items(false, false, false),
             100,
             36,
         );
@@ -432,7 +432,7 @@ mod tests {
             (MenuPage::Root, app_menu_items(true), "menu"),
             (
                 MenuPage::Account,
-                account_menu_items(false, false),
+                account_menu_items(false, false, false),
                 "account",
             ),
             (MenuPage::Help, keyboard_help_items(), "shortcuts"),

@@ -80,7 +80,7 @@ fn session() -> Result<Session> {
 }
 
 fn post(http: &Http, session: &Session, endpoint: &str, body: Value) -> Result<Value> {
-    let result = home::post(http, &format!("{BASE}{endpoint}"), Some(session.cookies()?), body);
+    let result = home::post(http, &format!("{BASE}{endpoint}"), Some(&session.cookies()?), body);
     let json = result.map_err(|error| {
         crate::runtime::diagnostics::warn("account", &format!("{endpoint} failed: {error:#}"));
         error

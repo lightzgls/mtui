@@ -2,6 +2,8 @@
 
 ## Scope
 
+These measurements describe the resolver up to v0.12.1. It has since been replaced by one that needs no helper programs; see the [architecture guide](architecture.md#playback-and-stream-resolution).
+
 These Windows release measurements compare commit `30fac52`, the updated resolver with the original player, and the updated resolver with the new PCM queue. The temporary test executable uses the production resolver, completion worker and player with a small driver in place of the UI. It requests a complete URL after native startup and sends a recovery request when the player asks for one. Playback volume was zero. No account cookies were used.
 
 ## Public stream

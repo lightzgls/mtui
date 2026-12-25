@@ -148,7 +148,7 @@ impl App {
             KeyCode::Left => self.seek_relative(-5),
             // Both cases: `l` is otherwise unbound here, and a user who reaches
             // for the library is not thinking about the shift key.
-            KeyCode::Char('M') => self.begin_music_sign_in(false),
+            KeyCode::Char('M') => self.begin_music_sign_in(),
             KeyCode::Esc if !self.history.is_empty() => self.go_back(),
             KeyCode::Esc | KeyCode::Char('H') => self.go_home(),
             _ => {}

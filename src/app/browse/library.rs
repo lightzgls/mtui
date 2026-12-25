@@ -499,7 +499,7 @@ impl App {
             KeyCode::Char('/') | KeyCode::Char('i') => self.begin_search(),
             KeyCode::Char('H') | KeyCode::Esc => self.go_home(),
             KeyCode::Char('P') | KeyCode::Char('p') => self.open_player(),
-            KeyCode::Char('M') => self.begin_music_sign_in(false),
+            KeyCode::Char('M') => self.begin_music_sign_in(),
             KeyCode::Char('N') if self.library.connected => self.new_playlist(None),
             KeyCode::Char('S') => self.open_settings(),
             KeyCode::Char('B') => self.background(),

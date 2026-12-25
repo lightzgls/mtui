@@ -18,7 +18,7 @@ const BACKOFF_MINUTES: [u64; 4] = [1, 5, 15, 30];
 const MAX_REFUSALS: u32 = 3;
 /// Songs that may start right away, enough for an album or a small playlist.
 const BURST: f64 = 50.0;
-/// Pace after that. yt-dlp puts YouTube's limit at about 300 videos an hour
+/// Pace after that. YouTube's limit is thought to be about 300 videos an hour
 /// without an account. The most any hour can see is this plus the burst, which
 /// leaves room for playing music.
 const SONGS_PER_HOUR: f64 = 200.0;
@@ -289,9 +289,6 @@ impl Downloads {
             }
             _ => {}
         }
-        if let Some(notice) = self.converter.notice() {
-            return Some(notice);
-        }
         if let Some(wait) = self.retry_in() {
             return Some(format!("YouTube is refusing downloads. Trying again in {}.", wait_text(wait)));
         }
@@ -323,9 +320,6 @@ impl App {
                     self.status = "Low disk space · See Downloads".into();
                     return;
                 }
-            }
-            if d.converter.wanted() {
-                d.converter.answer_yes();
             }
             d.paused = false;
         } else if d.pacing.until.take().is_none() && stoppable {

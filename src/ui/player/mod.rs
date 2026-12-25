@@ -245,6 +245,11 @@ pub(super) fn register_identity_targets(mouse: &mut MouseMap, now: &NowPlaying, 
     }
 }
 
+/// How far playback has got. A live stream has no end to measure that against.
+pub(super) fn elapsed(snap: &Snapshot) -> String {
+    if snap.live { format!("LIVE · {}", clock(snap.position)) } else { clock(snap.position) }
+}
+
 /// The scrubber: a bar, and the clock beside it.
 ///
 /// The length comes from the queue rather than from the player, which knows
@@ -259,7 +264,7 @@ pub(super) fn progress_line<'a>(
     let position = snap.position;
     let clock = match total {
         Some(total) => format!(" {} / {}", clock(position), clock(total)),
-        None => format!(" {}", clock(position)),
+        None => format!(" {}", elapsed(snap)),
     };
 
     let Some(bar_width) = progress_bar_width(snap, total, width) else {

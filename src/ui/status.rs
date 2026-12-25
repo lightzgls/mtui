@@ -17,7 +17,7 @@ use super::shell;
 use super::mouse::{MouseMap, MouseTarget, button_style};
 use super::palette::{ambient, highlight};
 use super::player::{
-    has_player_identity, player_layout, progress_bar_spans, progress_bar_width, progress_line, volume_bar_width,
+    elapsed, has_player_identity, player_layout, progress_bar_spans, progress_bar_width, progress_line, volume_bar_width,
     volume_line, VOLUME_ICON_WIDTH, VOLUME_PERCENT_WIDTH,
 };
 use super::text::{clock, display_width, marquee, padded, truncate};
@@ -491,7 +491,7 @@ fn render_footer_timeline(
     area: Rect,
     mouse: &mut MouseMap,
 ) {
-    let elapsed = clock(snap.position);
+    let elapsed = elapsed(snap);
     let total = total.filter(|duration| !duration.is_zero());
     let duration = total.map(clock).unwrap_or_default();
     let left = display_width(&elapsed);
@@ -942,7 +942,7 @@ pub(super) fn mini_player_line(
             .filter(|total| !total.is_zero());
         let time = match total {
             Some(total) => format!("{}/{}", clock(snap.position), clock(total)),
-            None => clock(snap.position),
+            None => elapsed(snap),
         };
         let time_cost = display_width(&time) + 2;
         if remaining >= time_cost + TEXT_FLOOR {

@@ -361,9 +361,16 @@ pub fn stream_feed(http: &Http, cookies: Option<&Cookies>, mut emit: impl FnMut(
     let signed = cookies.and_then(|cookies| browse(http, Some(cookies), HOME_ID).ok())
         .filter(|json| !parse_shelves(json).is_empty());
     let (mut json, session) = match signed {
+        // Nothing that follows belongs to an account that was turned down.
+        Some(json) if crate::source::youtube::account::logged_in(&json) == Some(false) => (json, None),
         Some(json) => (json, cookies),
         None => (browse(http, None, HOME_ID)?, None),
     };
+    // The first page may have renewed the sign-in.
+    let latest = session.and_then(|session| {
+        Cookies::available().ok().flatten().filter(|latest| latest.account_key() == session.account_key())
+    });
+    let session = latest.as_ref().or(session);
     let first: Vec<_> = parse_shelves(&json).into_iter().take(24).collect();
     if first.is_empty() { bail!("YouTube Music returned no Home sections"); }
     let mut count = first.len();
@@ -491,20 +498,44 @@ fn browse_endpoint_as(
     endpoint: &BrowseEndpoint,
     client_version: &str,
 ) -> Result<Value> {
+    call(http, cookies, |cookies| browse_request(http, cookies, endpoint, client_version))
+}
+
+/// Sends one call. When YouTube no longer accepts the account, the sign-in is
+/// renewed and the call repeated, so that nobody has to notice. YouTube has not
+/// acted on a call it turned down, which makes repeating it safe.
+fn call(
+    http: &Http,
+    cookies: Option<&Cookies>,
+    build: impl Fn(Option<&Cookies>) -> Result<reqwest::RequestBuilder>,
+) -> Result<Value> {
     let cookies = http.account(cookies);
-    let request = browse_request(http, cookies, endpoint, client_version)?;
-    let (status, raw) = http.send(request)?;
-    if status == 401 && let Some(cookies) = cookies { crate::session::authentication_failed(cookies); }
-    if !(200..300).contains(&status) {
-        let error = serde_json::from_slice::<Value>(&raw).ok();
-        bail!("{}", crate::source::errors::message(status, error.as_ref().and_then(|json|json.get("error"))));
+    let send = |cookies| -> Result<(bool, Result<Value>)> {
+        let (status, raw) = http.send(build(cookies)?)?;
+        let json = serde_json::from_slice::<Value>(&raw);
+        let rejected = status == 401
+            || json.as_ref().is_ok_and(|json| {
+                json.pointer("/error/code").and_then(Value::as_u64) == Some(401)
+                    || crate::source::youtube::account::logged_in(json) == Some(false)
+            });
+        let answer = if (200..300).contains(&status) {
+            json.map_err(Into::into)
+        } else {
+            let error = json.ok();
+            Err(anyhow::anyhow!("{}", crate::source::errors::message(status, error.as_ref().and_then(|json| json.get("error")))))
+        };
+        Ok((rejected, answer))
+    };
+    let (rejected, answer) = send(cookies)?;
+    let Some(renewed) = cookies.filter(|_| rejected).and_then(crate::session::rejected) else {
+        return answer;
+    };
+    drop(answer);
+    let (rejected, answer) = send(Some(&renewed))?;
+    if rejected {
+        crate::session::authentication_failed(&renewed);
     }
-    let json: Value = serde_json::from_slice(&raw)?;
-    if (json.pointer("/error/code").and_then(Value::as_u64) == Some(401)
-        || crate::source::youtube::account::logged_in(&json) == Some(false))
-        && let Some(cookies) = cookies
-    { crate::session::authentication_failed(cookies); }
-    Ok(json)
+    answer
 }
 
 fn browse_request(
@@ -542,24 +573,7 @@ fn post_as(
     client_version: &str,
     extra: Value,
 ) -> Result<Value> {
-    let cookies = http.account(cookies);
-    let request = post_request_as(http, url, cookies, client_version, extra)?;
-    let (status, raw) = http.send(request)?;
-    if status == 401 && let Some(cookies) = cookies {
-        crate::session::authentication_failed(cookies);
-    }
-    if !(200..300).contains(&status) {
-        let error = serde_json::from_slice::<Value>(&raw).ok();
-        bail!("{}", crate::source::errors::message(status, error.as_ref().and_then(|json|json.get("error"))));
-    }
-    let json: Value = serde_json::from_slice(&raw)?;
-    if (json.pointer("/error/code").and_then(Value::as_u64) == Some(401)
-        || crate::source::youtube::account::logged_in(&json) == Some(false))
-        && let Some(cookies) = cookies
-    {
-        crate::session::authentication_failed(cookies);
-    }
-    Ok(json)
+    call(http, cookies, |cookies| post_request_as(http, url, cookies, client_version, extra.clone()))
 }
 
 pub(in crate::source) fn post_request_as(
@@ -1351,6 +1365,35 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_request_is_repeated_once_the_sign_in_is_renewed() {
+        use crate::session::renewal_tests::{SAVED, answer, answers, page, renewed, save};
+        use crate::source::http::test_http::serve;
+        if crate::app::testing::scenarios::isolated_config("a_request_is_repeated_once_the_sign_in_is_renewed").is_none() { return; }
+        let reply = |status: &str, flag: &str, name: &str| {
+            let body = serde_json::json!({"name": name, "responseContext": {"serviceTrackingParams": [
+                {"params": [{"key": "logged_in", "value": flag}]}]}});
+            (answer(status, &[], &body.to_string()), Duration::ZERO)
+        };
+        for (at, turned_down) in [(1, "200 OK"), (2, "401 Unauthorized")] {
+            save(SAVED, at);
+            let renewal = answers(vec![page(), renewed("new")]);
+            let (url, server) = serve(vec![reply(turned_down, "0", "guest"), reply("200 OK", "1", "me")]);
+            let cookies = Cookies::available().unwrap();
+            let json = post(&Http::new().unwrap(), &url, cookies.as_ref(), serde_json::json!({"browseId": "fixture"})).unwrap();
+            assert_eq!(json["name"], "me");
+            let requests = server.join().unwrap();
+            assert!(requests[0].contains("PSIDTS=old") && requests[1].contains("PSIDTS=new"));
+            assert_eq!(renewal.join().unwrap().len(), 2);
+            assert!(!crate::session::take_authentication_failure(), "nobody has to hear about it");
+        }
+
+        // A request without the account never renews or repeats anything.
+        let (url, server) = serve(vec![reply("200 OK", "0", "guest")]);
+        assert_eq!(post(&Http::new().unwrap(), &url, None, serde_json::json!({})).unwrap()["name"], "guest");
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
 
     #[test]
     fn home_paging_uses_section_tokens_and_preserves_grid_cards() {
