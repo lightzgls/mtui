@@ -79,7 +79,10 @@ def update(path, header, today, rows):
 
 
 def update_visitors(path, traffic):
-    """Merges the last 14 days in. Newer figures win: today is still counting."""
+    """Merges the last 14 days in and returns every day logged so far.
+
+    Newer figures win, because today is still counting.
+    """
     days = {}
     if path.exists():
         with path.open(newline="", encoding="utf-8") as file:
@@ -93,6 +96,11 @@ def update_visitors(path, traffic):
     header = ["date", "views", "visitors", "clones", "cloners"]
     with path.open("w", newline="", encoding="utf-8") as file:
         csv.writer(file, lineterminator="\n").writerows([header, *([d, *days[d]] for d in sorted(days))])
+    return days
+
+
+def total_views(days):
+    return sum(int(row[0]) for row in days.values())
 
 
 def write_badge(path, label, message, color):
@@ -107,7 +115,7 @@ def gained(history, today, days):
     return int(history[-1][1]) - before[-1] if before else None
 
 
-def summary(history, versions, today, traffic):
+def summary(history, versions, today, traffic, logged):
     lines = [
         "# MTUI downloads and visitors",
         "",
@@ -119,9 +127,12 @@ def summary(history, versions, today, traffic):
     for label, days in (("Last day", 1), ("Last 7 days", 7), ("Last 30 days", 30)):
         new = gained(history, today, days)
         lines.append(f"| {label} | {'not enough history yet' if new is None else f'{new:+,}'} |")
-    if traffic:
+    if traffic and logged:
         views, clones = traffic
         lines += [
+            "",
+            f"**{total_views(logged):,}** views of the repository page since {min(logged)}, "
+            "the first day GitHub still had when this log began.",
             "",
             f"**{views['uniques']:,}** people opened the repository page in the last 14 days, "
             f"{views['count']:,} times in total. **{clones['uniques']:,}** cloned it.",
@@ -151,12 +162,15 @@ def main():
     history = update(folder / "total.csv", ["date", "downloads"], today, [(total,)])
     update(folder / "by-version.csv", ["date", "version", "downloads"], today, versions)
     traffic = fetch_traffic()
+    days = {}
     if traffic:
-        update_visitors(folder / "visitors.csv", traffic)
-        visitors = f"{traffic[0]['uniques']:,} in 14 days"
-        write_badge(folder / "visitors-badge.json", "visitors", visitors, "3b8eea")
+        days = update_visitors(folder / "visitors.csv", traffic)
+    if days:
+        write_badge(folder / "views-badge.json", "repo views", f"{total_views(days):,}", "3b8eea")
+        # The badge this one replaced.
+        (folder / "visitors-badge.json").unlink(missing_ok=True)
     write_badge(folder / "badge.json", "downloads", f"{total:,}", "2ea88a")
-    (folder / "README.md").write_text(summary(history, versions, today, traffic), "utf-8", newline="\n")
+    (folder / "README.md").write_text(summary(history, versions, today, traffic, days), "utf-8", newline="\n")
     print(f"{today}: {total} downloads across {len(versions)} versions")
 
 
