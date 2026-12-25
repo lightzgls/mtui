@@ -8,7 +8,7 @@ A lightweight YouTube Music player with cover art, lyrics, playlists, and contro
 
 [![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Flightzgls%2Fmtui%2Fdownload-stats%2Fbadge.json)](https://github.com/lightzgls/mtui/tree/download-stats)
 
-![MTUI playing music in a terminal, with pixel cover art, a queue, and playback controls](assets/previews/v0.11.8/queue-and-lyrics-screenshot.png)
+![MTUI playing music in a terminal, with pixel cover art, a queue, lyrics, and playback controls](assets/previews/v0.12.1/player.png)
 
 - **Mouse or keyboard.** Click to select a song, double-click or press Enter to play, and drag to seek or reorder upcoming songs.
 - **More than a track list.** Browse Home, build a queue, and follow lyrics alongside cover art that sets the player's colors.
@@ -18,17 +18,29 @@ First launch needs an internet connection to download playback tools. MTUI is an
 
 ## Preview
 
-**Browse while music plays**
+**Home**: pick up where you left off, with the current song and queue beside it.
 
-![Browsing with persistent Now Playing](assets/previews/v0.11.8/browsing-now-playing-screenshot.png)
+![Home shelves with the Now Playing panel and queue](assets/previews/v0.12.1/home.png)
 
-**Home**
+**Search**: find songs, artists, albums, playlists, and videos in one place.
 
-![Home shelves](assets/previews/v0.11.8/home-screenshot.png)
+![Search results for an artist, with songs and albums](assets/previews/v0.12.1/search.png)
 
-**Queue and lyrics**
+**Artists**: top songs, albums, singles, and videos on one page.
 
-![Now Playing with queue and lyrics](assets/previews/v0.11.8/queue-and-lyrics-screenshot.png)
+![Artist page with top songs, albums, singles, and videos](assets/previews/v0.12.1/artist.png)
+
+**Downloads**: pause, skip, reorder, or retry songs, and choose how many download at once.
+
+![Downloads panel with songs downloading and waiting](assets/previews/v0.12.1/downloads.png)
+
+**Offline**: play what you downloaded, sorted by title, artist, album, or newest.
+
+![Offline library sorted by album](assets/previews/v0.12.1/offline-albums.png)
+
+**Colors**: follow the cover, or keep Mint, Blue, Amber, Neutral, or High contrast.
+
+![The player using the fixed Blue color](assets/previews/v0.12.1/color-blue.png)
 
 ## Features
 
