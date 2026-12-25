@@ -453,10 +453,15 @@ Complete Google's flow and the window closes as soon as the session is ready.
 MTUI stores the resulting YouTube session cookies in its private configuration
 directory; it does not receive the password entered into the page.
 
-MTUI sends the session only to YouTube itself. It never passes it to yt-dlp,
-the fallback for songs YouTube does not serve directly, because YouTube may ban
-accounts used with yt-dlp. An age-restricted or Premium-only song may therefore
-fail to play when YouTube refuses the direct request.
+By default, MTUI sends the session only to YouTube itself. It does not pass it
+to yt-dlp, the fallback for songs YouTube does not serve directly, because
+YouTube may ban accounts used with yt-dlp. An age-restricted or Premium-only
+song may therefore fail to play when YouTube refuses the direct request.
+
+To play those songs anyway, turn on **Settings → Playback → Use my account for
+blocked songs** and accept that risk. When a song has failed every other way,
+yt-dlp then tries it once with your session. MTUI hands the session over
+without writing it to a file, and never uses this for downloads.
 
 Radio queues use this saved session so YouTube Music can personalize the tracks
 it recommends. Initial queues, additional pages, and fallback stations all use
@@ -539,6 +544,7 @@ the selected setting's detail in narrower terminals. Unavailable controls are di
 |---|---|---|
 | Audio output | Yes | Yes |
 | Precision volume | Yes | Yes |
+| Use my account for blocked songs | Yes | Yes |
 | Colors | Yes | Yes |
 | Cover style | Yes | Yes |
 | Artwork display | Yes, terminal-dependent | Yes, terminal-dependent |

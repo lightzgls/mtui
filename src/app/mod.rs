@@ -309,6 +309,7 @@ impl App {
         output_devices: Vec<OutputDevice>,
         presence: Presence,
     ) -> Self {
+        source.set_account_fallback(settings.account_fallback);
         let output_device = settings.output_device.clone();
         let muted = settings.volume == 0.0;
         let volume_before_mute = if muted {

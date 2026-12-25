@@ -68,12 +68,14 @@ pub(super) fn mute_transition(muted: bool, current: f32, remembered: f32) -> (f3
     }
 }
 
+const AGE_RESTRICTED: &str = "this song is age-restricted and could not be played";
+
 pub(super) fn playback_failure_summary(why: &str) -> &'static str {
     let why = why.to_ascii_lowercase();
-    // yt-dlp words both of these as "Sign in to confirm ...". It never has the
-    // account, so signing in again would change nothing.
+    // yt-dlp words both of these as "Sign in to confirm ...". It does not have
+    // the account, so signing in again would change nothing.
     if why.contains("confirm your age") {
-        "this song is age-restricted and could not be played"
+        AGE_RESTRICTED
     } else if why.contains("not a bot") {
         "YouTube refused this song for now"
     } else if ["sign in", "login", "cookie", "authentication", "http 401", "http 403"]
@@ -902,7 +904,10 @@ impl App {
     pub(super) fn record_playback_failure(&mut self, why: &str) -> String {
         use crate::runtime::diagnostics;
         diagnostics::error("playback", why);
-        let summary = playback_failure_summary(why);
+        let mut summary = playback_failure_summary(why);
+        if summary == AGE_RESTRICTED && !self.source.account_fallback() {
+            summary = "age-restricted song: see \"Use my account for blocked songs\" in Settings";
+        }
         diagnostics::note_playback_failure(summary);
         let summary = summary.to_string();
         self.playback.fail(summary.clone());

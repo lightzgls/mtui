@@ -107,7 +107,7 @@ pub(super) fn draw(
         Chrome {
             title: "Settings",
             width: 84,
-            height: 30,
+            height: 31,
             close_label: if state.return_to_menu {
                 "Back"
             } else {
@@ -401,6 +401,7 @@ mod tests {
             .zip([
                 "System default",
                 "Off",
+                "Off",
                 "From the cover",
                 "Artwork",
                 "Automatic",
@@ -546,14 +547,14 @@ mod tests {
 
     #[test]
     fn selected_settings_and_mouse_targets_survive_short_and_narrow_windows() {
-        for (width, height) in [(100, 36), (64, 27), (64, 24), (48, 18), (30, 12)] {
+        for (width, height) in [(100, 36), (64, 28), (64, 24), (48, 18), (30, 12)] {
             for selected in 0..Setting::ALL.len() {
                 let state = State {
                     selected,
                     ..Default::default()
                 };
                 let (_, mouse) = drawn(&state, width, height);
-                if width >= 48 && height >= 27 {
+                if width >= 48 && height >= 28 {
                     assert_eq!(
                         mouse
                             .targets

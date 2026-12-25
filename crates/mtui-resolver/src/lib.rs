@@ -6,7 +6,10 @@
 //! probed near its end before it can be cached or returned.
 
 use std::fmt;
+use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -74,7 +77,8 @@ impl<'a> ResolveRequest<'a> {
 ///
 /// Deliberately has no `Debug` implementation: both fields are account
 /// credentials and must never appear in diagnostics. The session stays in
-/// memory, and yt-dlp fallbacks never receive it in any form.
+/// memory. yt-dlp receives it only when the listener allows that, see
+/// [`Resolver::set_account_fallback`], and then through a pipe.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlaybackSession {
     cookie_header: String,
@@ -87,6 +91,13 @@ impl PlaybackSession {
             cookie_header: cookie_header.into(),
             sapisid: sapisid.into(),
         }
+    }
+
+    /// The session as yt-dlp options, for its standard input. Arguments are
+    /// visible to other programs and a cookie file can outlive a crash.
+    fn yt_dlp_options(&self) -> Option<String> {
+        (!self.cookie_header.contains(['\r', '\n']))
+            .then(|| format!("--add-headers 'Cookie:{}'\n", self.cookie_header.replace('\'', "'\"'\"'")))
     }
 }
 
@@ -102,6 +113,8 @@ pub enum ResolveSource {
     YtDlpMusic,
     YtDlpEmbedded,
     YtDlpMweb,
+    /// The last try, with the listener's account.
+    YtDlpAccount,
 }
 
 /// Audio format information known at resolution time.
@@ -225,6 +238,7 @@ pub struct Resolver {
     session: Option<PlaybackSession>,
     pot_plugin_dir: Option<String>,
     pot_server_home: Option<String>,
+    account_fallback: Arc<AtomicBool>,
 }
 
 impl Resolver {
@@ -249,6 +263,7 @@ impl Resolver {
             session: None,
             pot_plugin_dir: None,
             pot_server_home: None,
+            account_fallback: Arc::default(),
         })
     }
 
@@ -261,6 +276,13 @@ impl Resolver {
     pub fn set_pot_provider(&mut self, plugin_dir: Option<String>, server_home: Option<String>) {
         self.pot_plugin_dir = plugin_dir;
         self.pot_server_home = server_home;
+    }
+
+    /// Whether yt-dlp may use the account once everything else has failed.
+    /// Off unless set. YouTube may ban accounts for use with yt-dlp, so this is
+    /// the listener's choice; it is shared so that a change applies at once.
+    pub fn set_account_fallback(&mut self, allowed: Arc<AtomicBool>) {
+        self.account_fallback = allowed;
     }
 
     /// Replaces the account used for Premium-capable player requests.
@@ -389,7 +411,7 @@ impl Resolver {
         // and never promote a muxed or token-provider fallback.
         //
         // None of them gets the signed-in session. YouTube may ban accounts for
-        // use with yt-dlp, and an unplayable song costs less than an account.
+        // use with yt-dlp; see `resolve_with_account` for the opt-in last try.
         let mut attempts = Vec::new();
         // Some tracks have complete AAC without a JS runtime. Try this
         // small process first, retaining the normal cascade on any failure.
@@ -474,6 +496,7 @@ impl Resolver {
                         )
                     }),
                 ),
+                None,
                 video_id,
                 watch_url,
                 format,
@@ -518,7 +541,14 @@ impl Resolver {
         if let Some(stream) = progressive_fallback {
             return Ok(stream);
         }
-        if fallback_started.elapsed() >= FALLBACK_BUDGET {
+        let timed_out = fallback_started.elapsed() >= FALLBACK_BUDGET;
+        if let Some(Ok(stream)) = self.resolve_with_account(video_id, cancelled)
+            && probe(&self.runtime, &self.client, &stream.url, true, cancelled)
+        {
+            return Ok(stream);
+        }
+        if cancelled() { return Err(ResolveError::from_message("superseded")); }
+        if timed_out {
             return Err(ResolveError::from_message(
                 "stream resolution timed out after 30 seconds",
             ));
@@ -532,6 +562,28 @@ impl Resolver {
         }
 
         Err(ResolveError::capped(video_id))
+    }
+
+    /// The only place where yt-dlp gets the account: one try, after every other
+    /// one failed, and only if the listener turned it on.
+    fn resolve_with_account(
+        &self,
+        video_id: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Result<ResolvedStream>> {
+        if cancelled() || !self.account_fallback.load(Ordering::Relaxed) {
+            return None;
+        }
+        let options = self.session.as_ref()?.yt_dlp_options()?;
+        Some(resolve_yt_dlp_as(
+            (&self.bin, self.js_runtime.as_deref(), ATTEMPT_TIMEOUT, cancelled, None),
+            Some(&options),
+            video_id,
+            "https://www.youtube.com/watch?v=",
+            MUSIC_FORMAT,
+            &[],
+            ResolveSource::YtDlpAccount,
+        ))
     }
 }
 
@@ -742,9 +794,11 @@ fn pick_audio(formats: &[Format]) -> Option<(&str, u32)> {
 
 type Helper<'a> = (&'a str, Option<&'a str>, Duration, &'a dyn Fn() -> bool, Option<(&'a str, &'a str)>);
 
-/// Takes no session on purpose: yt-dlp must never act for an account.
+/// `account` holds options with the session. Only `resolve_with_account` may
+/// pass it.
 fn resolve_yt_dlp_as(
     tool: Helper<'_>,
+    account: Option<&str>,
     video_id: &str,
     watch_url: &str,
     format: &str,
@@ -771,13 +825,20 @@ fn resolve_yt_dlp_as(
         .arg("--socket-timeout")
         .arg(SOCKET_TIMEOUT)
         .args(extra);
+    if account.is_some() {
+        command.args(["--config-locations", "-"]);
+    }
     let mut child = command
         .arg(format!("{watch_url}{video_id}"))
-        .stdin(Stdio::null())
+        .stdin(if account.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("failed to run `{bin}` to resolve {video_id}"))?;
+    if let (Some(options), Some(mut input)) = (account, child.stdin.take()) {
+        // A helper that exits early closes the pipe; its error is read below.
+        let _ = input.write_all(options.as_bytes());
+    }
     let started = Instant::now();
     loop {
         if child
@@ -1106,6 +1167,52 @@ mod tests {
         );
     }
 
+    /// Stands in for yt-dlp: notes its arguments and input, answers with a URL.
+    fn fake_helper(dir: &std::path::Path) -> String {
+        #[cfg(windows)]
+        let (name, script) = ("helper.cmd", "@echo off\r\nfindstr \"^\" > \"%~dp0input\"\r\n>\"%~dp0arguments\" echo %*\r\necho https://example.com/a?itag=140\r\n");
+        #[cfg(not(windows))]
+        let (name, script) = ("helper", "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ncat > input\necho \"$@\" > arguments\necho 'https://example.com/a?itag=140'\n");
+        let path = dir.join(name);
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn yt_dlp_gets_the_account_only_when_allowed_and_never_in_its_arguments() {
+        let dir = std::env::temp_dir().join(format!("mtui-account-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut resolver = Resolver::new(fake_helper(&dir)).unwrap();
+        let session = PlaybackSession::new("SAPISID=secret; PREF=it's", "secret");
+
+        resolver.set_session(Some(session.clone()));
+        assert!(resolver.resolve_with_account("dQw4w9WgXcQ", &|| false).is_none(), "off by default");
+        let allowed = Arc::new(AtomicBool::new(true));
+        resolver.set_account_fallback(allowed.clone());
+        assert!(resolver.resolve_with_account("dQw4w9WgXcQ", &|| true).is_none(), "superseded");
+        resolver.set_session(None);
+        assert!(resolver.resolve_with_account("dQw4w9WgXcQ", &|| false).is_none(), "signed out");
+        assert!(!dir.join("arguments").exists(), "the helper must not have run yet");
+
+        resolver.set_session(Some(session));
+        let stream = resolver.resolve_with_account("dQw4w9WgXcQ", &|| false).unwrap().unwrap();
+        assert_eq!(stream.source, ResolveSource::YtDlpAccount);
+        let input = std::fs::read_to_string(dir.join("input")).unwrap();
+        assert_eq!(input.trim_end(), r#"--add-headers 'Cookie:SAPISID=secret; PREF=it'"'"'s'"#);
+        let arguments = std::fs::read_to_string(dir.join("arguments")).unwrap();
+        assert!(arguments.contains("--config-locations") && !arguments.contains("secret"), "{arguments}");
+
+        allowed.store(false, Ordering::Relaxed);
+        assert!(resolver.resolve_with_account("dQw4w9WgXcQ", &|| false).is_none(), "turned off again");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(PlaybackSession::new("a=b\n--exec x", "b").yt_dlp_options().is_none());
+    }
+
     #[test]
     fn cached_results_are_identified_as_cache_hits() {
         let mut cache = UrlCache::new();
@@ -1224,6 +1331,7 @@ mod tests {
         let resolver = Resolver::new(&bin).expect("resolver should build");
         let stream = resolve_yt_dlp_as(
             (&bin, None, POT_ATTEMPT_TIMEOUT, &|| false, Some((&plugin, &server))),
+            None,
             &id,
             "https://www.youtube.com/watch?v=",
             AUDIO_FORMAT,

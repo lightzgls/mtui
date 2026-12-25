@@ -1113,8 +1113,12 @@ mod tests {
 
     #[test]
     fn copies_built_from_source_are_never_replaced_automatically() {
-        assert!(is_build_output(&std::env::current_exe().unwrap().parent().unwrap().with_file_name("mtui.exe")));
         let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("CACHEDIR.TAG"), "").unwrap();
+        assert!(is_build_output(&target.join("release").join("mtui.exe")));
+        assert!(is_build_output(&target.join("x86_64-pc-windows-msvc").join("release").join("mtui.exe")));
         assert!(!is_build_output(&root.path().join("MTUI").join("mtui.exe")));
     }
 

@@ -33,7 +33,7 @@ mod inbox;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_channel};
 use std::thread;
 use std::time::Instant;
@@ -359,6 +359,9 @@ pub struct SourceWorker {
     /// see [`run`]. Shared rather than passed in the request because the count
     /// has to be readable *while* a request sits in the queue.
     resolves: Arc<AtomicU64>,
+    /// Whether playback may give yt-dlp the account as a last try. The
+    /// resolvers read it for every song, so a change applies at once.
+    account_fallback: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -378,7 +381,7 @@ impl SourceWorker {
             account_tx, account_generation: Arc::new(AtomicU64::new(0)),
             history_tx, page_tx: Inbox::new(Kind::Panels),
             art_tx: Inbox::new(Kind::Artwork), res_tx, rx,
-            resolves: Arc::new(AtomicU64::new(0)), handle: None,
+            resolves: Arc::new(AtomicU64::new(0)), account_fallback: Arc::default(), handle: None,
         };
         (worker, requests)
     }
@@ -409,15 +412,17 @@ impl SourceWorker {
         let spawn_res_tx = res_tx.clone();
         let complete_res_tx = res_tx.clone();
         let complete_yt = yt.clone();
+        let account_fallback = Arc::<AtomicBool>::default();
+        let (source_fallback, complete_fallback) = (account_fallback.clone(), account_fallback.clone());
 
         thread::Builder::new()
             .name("mtui-stream-completion".to_string())
-            .spawn(move || run_completions(complete_yt, complete_rx, complete_res_tx))
+            .spawn(move || run_completions(complete_yt, complete_rx, complete_res_tx, complete_fallback))
             .context("failed to spawn stream completion worker")?;
 
         let handle = thread::Builder::new()
             .name("mtui-source".to_string())
-            .spawn(move || run(yt, req_rx, res_tx, &thread_resolves, complete_tx))
+            .spawn(move || run(yt, req_rx, res_tx, &thread_resolves, complete_tx, source_fallback))
             .context("failed to spawn source worker")?;
 
         // Both deliberately detached -- see `Drop`.
@@ -467,8 +472,17 @@ impl SourceWorker {
             res_tx: spawn_res_tx,
             rx: res_rx,
             resolves,
+            account_fallback,
             handle: Some(handle),
         })
+    }
+
+    pub fn account_fallback(&self) -> bool {
+        self.account_fallback.load(Ordering::Relaxed)
+    }
+
+    pub fn set_account_fallback(&self, allowed: bool) {
+        self.account_fallback.store(allowed, Ordering::Relaxed);
     }
 
     pub fn send(&self, req: Request) -> Result<()> {
@@ -644,23 +658,35 @@ fn run(
     tx: Sender<Response>,
     asked: &AtomicU64,
     complete_tx: Sender<CompletionRequest>,
+    account_fallback: Arc<AtomicBool>,
 ) {
     // Owned outright by this thread, so its bounded cache and pooled playback
     // client need no locks. Search keeps the older shared client below because
     // it also serves the home and queue parsers.
     // Search does not depend on the playback resolver. Keep servicing it when
     // resolver setup fails, and report that failure only to playback requests.
-    let resolver = Resolver::new(yt.bin()).map_err(|error| error.to_string());
+    let resolver = Resolver::new(yt.bin())
+        .map(|mut resolver| {
+            resolver.set_account_fallback(account_fallback);
+            resolver
+        })
+        .map_err(|error| error.to_string());
     run_source_loop(yt, rx, tx, asked, resolver, Some(&complete_tx));
 }
 
 /// Verifies the whole-file replacement without delaying native playback or a
 /// newer play request. Work remains serial so rapid skipping never starts a
 /// pile of yt-dlp processes.
-fn run_completions(yt: YouTube, rx: Receiver<CompletionRequest>, tx: Sender<Response>) {
+fn run_completions(
+    yt: YouTube,
+    rx: Receiver<CompletionRequest>,
+    tx: Sender<Response>,
+    account_fallback: Arc<AtomicBool>,
+) {
     let Ok(mut resolver) = Resolver::new(yt.bin()) else {
         return;
     };
+    resolver.set_account_fallback(account_fallback);
     resolver.set_js_runtime(yt.js_runtime().map(str::to_string));
     resolver.set_pot_provider(
         yt.pot_plugin_dir().map(str::to_string),

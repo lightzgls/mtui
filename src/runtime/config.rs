@@ -448,6 +448,9 @@ pub struct Settings {
     pub offline_sort: OfflineSort,
     /// Download new versions of MTUI and install them when it closes.
     pub auto_update: bool,
+    /// Let yt-dlp use the account when a song plays no other way. YouTube may
+    /// ban accounts for that, so it stays off unless chosen.
+    pub account_fallback: bool,
 }
 
 impl Default for Settings {
@@ -468,6 +471,7 @@ impl Default for Settings {
             layout: Layout::default(),
             offline_sort: OfflineSort::default(),
             auto_update: true,
+            account_fallback: false,
         }
     }
 }
@@ -705,6 +709,7 @@ mod tests {
         assert_eq!(legacy.volume, 1.0);
         assert_eq!(legacy.output_device, None);
         assert_eq!(legacy.terminal_host, TerminalHost::Native);
+        assert!(!legacy.account_fallback, "using the account with yt-dlp must be a choice");
     }
 
     #[test]
@@ -725,6 +730,7 @@ mod tests {
             layout: Layout { sidebar_width: Some(420), ..Layout::default() },
             offline_sort: OfflineSort::Newest,
             auto_update: false,
+            account_fallback: true,
         })
         .unwrap();
         assert!(body.contains("tray_click_pauses"));
@@ -747,6 +753,7 @@ mod tests {
         assert_eq!(settings.layout.sidebar_width, Some(420));
         assert_eq!(settings.offline_sort, OfflineSort::Newest);
         assert!(!settings.auto_update);
+        assert!(settings.account_fallback);
     }
 
     #[test]

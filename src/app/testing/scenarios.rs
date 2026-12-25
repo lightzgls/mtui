@@ -67,6 +67,27 @@ pub(crate) fn isolated_config(test: &str) -> Option<std::path::PathBuf> {
 }
 
 #[test]
+fn giving_yt_dlp_the_account_is_a_remembered_choice_that_starts_off() {
+    use crate::app::controls::preferences::{Intent, Setting};
+    if isolated_config("giving_yt_dlp_the_account_is_a_remembered_choice_that_starts_off").is_none() { return; }
+    let (mut app, _driver, _requests) = fixture();
+    let age = "Sign in to confirm your age. Use --cookies for the authentication.";
+    assert!(!app.source.account_fallback());
+    assert!(app.record_playback_failure(age).contains("in Settings"));
+
+    app.open_settings();
+    app.handle_preferences_intent(Intent::Activate(Setting::AccountFallback));
+    assert!(app.source.account_fallback());
+    assert!(config::Settings::load().account_fallback);
+    assert!(app.preferences().notice.as_ref().unwrap().0.contains("may ban"));
+    assert!(!app.record_playback_failure(age).contains("Settings"), "it is already on");
+
+    app.handle_preferences_intent(Intent::Activate(Setting::AccountFallback));
+    assert!(!app.source.account_fallback());
+    assert!(!config::Settings::load().account_fallback);
+}
+
+#[test]
 fn songs_at_once_is_chosen_in_the_downloads_panel_and_remembered() {
     if isolated_config("songs_at_once_is_chosen_in_the_downloads_panel_and_remembered").is_none() { return; }
     let (mut app, _driver, _requests) = fixture();
