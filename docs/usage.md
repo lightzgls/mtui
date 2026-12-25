@@ -619,8 +619,8 @@ discarded. Caches do not grow with the number of songs played.
 
 Saving a song uses the same stream, and MTUI converts it to MP3 or FLAC itself,
 piece by piece. No other program is started for either. Signing in opens a
-browser window, which takes far more memory than MTUI until it closes: about
-130 MB on Windows. That happens only when you ask for it. MTUI keeps it small by
+browser window, which takes far more memory than MTUI until it closes: around
+150 MB in total on Windows. That happens only when you ask for it. MTUI keeps it small by
 opening Google's form directly, without YouTube Music around it. The full site
 opens only if YouTube does not accept the session, so that it can show why.
 `scripts/measure-memory.py` records the highest memory use of MTUI and everything

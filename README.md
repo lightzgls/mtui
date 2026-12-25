@@ -118,15 +118,19 @@ Click cards, links, tabs, and player controls. Artist sections have mouse paging
 
 MTUI plays and saves music by itself. No browser or other helper program runs beside it.
 
-| While you… | Memory |
-|---|---|
-| listen to a song | about **15 MB** |
-| search, skip, and save songs at the same time | up to **37 MB** |
-| sign in | about 130 MB more, until the sign-in window closes |
+| While you… | Memory | CPU, one thread |
+|---|---|---|
+| look at Home, nothing playing | around 10 MB | around 2% |
+| play a song | around 15 MB | around 3% |
+| play with synced lyrics, or a live stream | around 15 MB | around 5% |
+| search and browse while a song plays | around 17 MB | around 10% |
+| save songs while a song plays | around 25 MB | around 15% |
+| search, skip, and save songs all at once | around 35 MB | not measured |
+| sign in | around 150 MB, until the window closes | not measured |
 
-Playing a song takes about 3% of one CPU core, which is 0.2% of a 16-thread processor. The sign-in window is a real browser and opens only when you press **M**.
+Memory is the most MTUI reached, rounded, and does not include the terminal. Measured on Windows 11 with a 16-thread processor, where 3% of one thread is 0.2% in total. Linux, macOS, and playing with the window closed have not been measured.
 
-Measured on Windows 11 in a standard console window, counting MTUI and everything it starts, but not the terminal. Your numbers depend on your terminal, artwork style, and cover size. Versions up to 0.12.1 need far more, because they run yt-dlp and other tools. To measure it yourself, see the [testing guide](docs/testing.md#measuring-memory).
+Your numbers depend on your terminal, artwork style, and cover size. Versions up to 0.12.1 need far more, because they run yt-dlp and other tools. To measure it yourself, see the [testing guide](docs/testing.md#measuring-memory).
 
 ## Development
 
