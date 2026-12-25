@@ -292,6 +292,7 @@ impl App {
         if !app.scanning_music() { app.scan_music(); }
         app.remember_view = true;
         app.watch_download_space();
+        app.watch_converter();
         app.restore_saved_downloads();
         app.updater.set_automatic(app.auto_update && cfg!(any(windows, target_os = "linux")));
         if crate::runtime::update::just_updated() && app.status.is_empty() {

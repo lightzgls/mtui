@@ -57,7 +57,7 @@ After installing, open a new terminal and type **`mtui`**. To uninstall, close M
 
 MTUI updates itself: it downloads new versions in the background and installs them when you close it. Turn this off with **Settings → Automatic updates**, or open **Settings → Updates** to install a newer version at once. This works on Windows and writable Linux installations, independently of the Linux distribution. System-managed Linux packages still use their package manager. Settings label their platform support; tray controls remain Windows-only. See the [settings support table](docs/usage.md#settings-support) and [upgrade instructions](docs/usage.md#installation) for older Linux copies.
 
-On first launch, MTUI downloads missing playback tools: yt-dlp, a supported JavaScript runtime, and the bgutil PO-token provider. Setup needs an internet connection. Sign-in uses Microsoft Edge WebView2 on Windows and WebKitGTK on Linux; playback runs without a browser window.
+On first launch, MTUI downloads missing playback tools: yt-dlp, a supported JavaScript runtime, and the bgutil PO-token provider. FFmpeg is only needed for MP3 and FLAC downloads, and MTUI offers to install it (up to 30 MB) the first time you choose one. Setup needs an internet connection. Sign-in uses Microsoft Edge WebView2 on Windows and WebKitGTK on Linux; playback runs without a browser window.
 
 Measurements from v0.11.4: a fresh Windows 11 setup downloads about **90 MB** including playback tools. Ubuntu 24.04 Desktop needs about **103 MB** via `.deb` or **104 MB** via curl, including sign-in. Minimal systems and other distributions may need additional system libraries. See [download measurements and exclusions](docs/usage.md#first-launch-downloads).
 
@@ -115,6 +115,7 @@ the source layout, and refactoring conventions.
 - [ytmusicapi](https://github.com/sigma67/ytmusicapi) and [YouTube.js](https://github.com/LuanRT/YouTube.js) — implementation references for YouTube Music requests, account actions, and playlist parsing.
 - [Lavalink YouTube Source](https://github.com/lavalink-devs/youtube-source) — a reference for playback reliability research.
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) — stream extraction fallback and PO-token support.
+- [FFmpeg](https://ffmpeg.org/) and [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) — MP3 and FLAC conversion, and the builds MTUI installs for it.
 - [LRCLIB](https://lrclib.net/) — community lyrics and synchronized timing fallback.
 - [Ratatui](https://ratatui.rs/) and [Crossterm](https://github.com/crossterm-rs/crossterm) — the terminal interface; [Rodio](https://github.com/RustAudio/rodio) and [Symphonia](https://github.com/pdeljanov/Symphonia) — native audio playback and decoding.
 - [Tokio](https://tokio.rs/), [Reqwest](https://github.com/seanmonstar/reqwest), [wry](https://github.com/tauri-apps/wry), and [tao](https://github.com/tauri-apps/tao) — background work, networking, and native sign-in.
@@ -122,4 +123,4 @@ the source layout, and refactoring conventions.
 
 ## License
 
-[MIT](LICENSE). External playback tools have their own licenses, including the GPL-3.0 bgutil provider. MTUI is an unofficial personal project, unaffiliated with YouTube, Google, or Discord.
+[MIT](LICENSE). External playback tools have their own licenses, including the GPL-3.0 bgutil provider and FFmpeg builds. MTUI is an unofficial personal project, unaffiliated with YouTube, Google, or Discord.

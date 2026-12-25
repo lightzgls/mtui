@@ -79,6 +79,10 @@ zip = { version = "7.2", default-features = false, features = [
     "deflate-flate2-zlib-rs",
 ] }
 
+# Already in the tree under zip and reqwest. Unpacks the optional FFmpeg download
+# and, on Linux, the update archive.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
 # Both are already in the tree underneath reqwest and stream-download, so
 # declaring them compiles nothing new. They are named here because the chunked
 # HTTP client in `player::chunked` has to spell out the types in
@@ -113,7 +117,6 @@ dirs = "6"
 gtk = "0.18.2"
 # Stream the verified release archive; never unpack paths or symlinks from it.
 tar = { version = "0.4.46", default-features = false }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # D-Bus is already used by tao on Linux. Crossroads provides standard
 # Properties/Introspectable handling for the MPRIS object.
 dbus = "0.9.12"

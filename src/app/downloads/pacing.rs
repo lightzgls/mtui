@@ -289,6 +289,9 @@ impl Downloads {
             }
             _ => {}
         }
+        if let Some(notice) = self.converter.notice() {
+            return Some(notice);
+        }
         if let Some(wait) = self.retry_in() {
             return Some(format!("YouTube is refusing downloads. Trying again in {}.", wait_text(wait)));
         }
@@ -320,6 +323,9 @@ impl App {
                     self.status = "Low disk space · See Downloads".into();
                     return;
                 }
+            }
+            if d.converter.wanted() {
+                d.converter.answer_yes();
             }
             d.paused = false;
         } else if d.pacing.until.take().is_none() && stoppable {

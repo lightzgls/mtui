@@ -704,9 +704,21 @@ downloads** in the menu, or press `p` in the Downloads panel, to continue. A
 song interrupted by closing starts again from the beginning.
 
 Choose M4A (original AAC), MP3 (320 kbps) or FLAC. Conversion from AAC to
-FLAC cannot restore lost audio detail. MP3 and FLAC require FFmpeg beside
-the executable, on PATH, or configured via `MTUI_FFMPEG`. Each song is a
-single file with title, artist, album, cover and lyrics when available.
+FLAC cannot restore lost audio detail.
+
+M4A needs nothing else. MP3 and FLAC need FFmpeg, and MTUI offers to install it
+the first time you choose one of them. Choose **Install FFmpeg** to download it
+once (19 to 30 MB, depending on your system), or **Use M4A instead**. Your songs
+wait in the queue and start when the install is done. If it fails, they stay in
+the queue; press `p` in the Downloads panel to try again. MTUI checks the
+download before using it, and keeps it with the other playback tools, so
+`mtui-uninstall` removes it too. The builds come from
+[ffmpeg-static](https://github.com/eugeneware/ffmpeg-static), licensed under the GPL.
+
+An FFmpeg you already have is used instead: first the one set in `MTUI_FFMPEG`,
+then one beside the MTUI executable, then one on PATH.
+
+Each song is a single file with title, artist, album, cover and lyrics when available.
 Timed lyrics use LRC timestamps inside the lyrics tag. MP3 also includes
 an ID3 SYLT frame. Other players vary in their support for embedded timing.
 

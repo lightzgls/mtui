@@ -79,7 +79,6 @@ impl Progress {
         Some(self.0.speed.load(Ordering::Relaxed)).filter(|v| *v > 0)
     }
 
-    #[cfg(test)]
     pub(crate) fn set(&self, fraction: f32, speed: u64) {
         self.0
             .permille
@@ -413,25 +412,13 @@ pub(crate) fn remove(entry: &Entry) -> Result<String> {
     Ok("Download removed".into())
 }
 
-pub(crate) fn ffmpeg() -> PathBuf {
-    if let Some(p) = std::env::var_os("MTUI_FFMPEG") {
-        return p.into();
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let p = exe.with_file_name(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
-        if p.is_file() {
-            return p;
-        }
-    }
-    "ffmpeg".into()
-}
-
 fn convert(src: &Path, dest: &Path, format: Format) -> Result<()> {
     if format == Format::M4a {
         fs::rename(src, dest)?;
         return Ok(());
     }
-    let mut cmd = crate::source::command(ffmpeg());
+    let ffmpeg = crate::source::ffmpeg::find().context("Install FFmpeg for this format")?;
+    let mut cmd = crate::source::command(ffmpeg);
     cmd.args(["-nostdin", "-loglevel", "error", "-n", "-i"])
         .arg(src)
         .args(["-vn", "-map_metadata", "-1"]);
@@ -446,7 +433,7 @@ fn convert(src: &Path, dest: &Path, format: Format) -> Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .context("Install FFmpeg for this format")?
+            .context("Could not start FFmpeg")?
             .success(),
         "Conversion failed"
     );

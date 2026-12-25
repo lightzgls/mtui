@@ -61,7 +61,7 @@ const DOWNLOAD_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/dow
 /// whatever connection the user has, and it happens once. The timeout is per
 /// read rather than for the whole download, so a slow line is tolerated while a
 /// dead one is not.
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub(in crate::source) const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Refuse a "download" that is obviously not the binary. GitHub serving an
 /// error page through the redirect would otherwise be written to disk and only
@@ -92,7 +92,7 @@ const DENO_BIN: &str = "deno";
 /// roaming profiles are synchronised to a server at logon, and a 17 MB
 /// executable is precisely what should not be copied across a network for the
 /// privilege of existing on a second machine that could fetch it itself.
-fn bin_dir() -> Result<PathBuf> {
+pub(in crate::source) fn bin_dir() -> Result<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -143,7 +143,7 @@ fn ensure_trusted_cache(directory: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn check_managed_executable(path: &Path) -> Result<()> {
+pub(in crate::source) fn check_managed_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
 
     let metadata = match fs::symlink_metadata(path) {
@@ -702,7 +702,7 @@ fn download_asset(part: &Path, url: &str, name: &str, minimum: u64) -> Result<u6
     })
 }
 
-fn make_executable(path: &Path) -> Result<()> {
+pub(in crate::source) fn make_executable(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

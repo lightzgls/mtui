@@ -8,6 +8,7 @@ pub(crate) mod catalog;
 pub mod cover;
 pub(crate) mod local;
 mod errors;
+pub(crate) mod ffmpeg;
 pub mod http;
 pub(crate) mod listening;
 pub mod lrclib;
