@@ -95,6 +95,11 @@ def update_visitors(path, traffic):
         csv.writer(file, lineterminator="\n").writerows([header, *([d, *days[d]] for d in sorted(days))])
 
 
+def write_badge(path, label, message, color):
+    badge = {"schemaVersion": 1, "label": label, "message": message, "color": color}
+    path.write_text(json.dumps(badge) + "\n", "utf-8", newline="\n")
+
+
 def gained(history, today, days):
     """Downloads since `days` ago, or None when the log is younger than that."""
     since = (datetime.fromisoformat(today) - timedelta(days=days)).date().isoformat()
@@ -148,8 +153,9 @@ def main():
     traffic = fetch_traffic()
     if traffic:
         update_visitors(folder / "visitors.csv", traffic)
-    badge = {"schemaVersion": 1, "label": "downloads", "message": f"{total:,}", "color": "2ea88a"}
-    (folder / "badge.json").write_text(json.dumps(badge) + "\n", "utf-8", newline="\n")
+        visitors = f"{traffic[0]['uniques']:,} in 14 days"
+        write_badge(folder / "visitors-badge.json", "visitors", visitors, "3b8eea")
+    write_badge(folder / "badge.json", "downloads", f"{total:,}", "2ea88a")
     (folder / "README.md").write_text(summary(history, versions, today, traffic), "utf-8", newline="\n")
     print(f"{today}: {total} downloads across {len(versions)} versions")
 
