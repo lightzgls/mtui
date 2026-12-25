@@ -8,6 +8,9 @@
 | Last 7 days | not enough history yet |
 | Last 30 days | not enough history yet |
 
+**13** people opened the repository page in the last 14 days, 75 times in total. **32** cloned it.
+Day by day: [visitors.csv](visitors.csv).
+
 | Version | Downloads |
 |---|---:|
 | v0.12.1 | 11 |
