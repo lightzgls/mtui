@@ -42,6 +42,12 @@ pub(super) const MAX_AUTO_SKIPS: u8 = 3;
 /// Fetch the next page of metadata before the current queue runs dry.
 pub(super) const QUEUE_LOW: usize = 5;
 
+/// Time left in a song at which the next one's stream is prepared.
+///
+/// Finding a complete stream usually takes 4 to 13 seconds and is given up after
+/// about 30. Asking only near the end keeps skipped songs from costing anything.
+const PREPARE_NEXT: Duration = Duration::from_secs(45);
+
 /// Failed top-ups in a row before the queue stops asking.
 ///
 /// One failure is a passing network blip and must not end an endless queue for
@@ -731,7 +737,27 @@ impl App {
             // must not take the replacement song's listening/recovery state.
             self.finish_listening();
             self.advance(1, true);
+        } else if let Some(id) = self.upcoming_stream(&snap)
+            && self.playback.should_prepare(&id, Instant::now())
+        {
+            let _ = self.source.send(Request::PrepareNext { id });
         }
+    }
+
+
+    /// The online song that follows automatically, once this one is nearly over.
+    pub(in crate::app) fn upcoming_stream(&self, snap: &Snapshot) -> Option<String> {
+        if snap.state != PlayState::Playing || self.playback.is_loading() || self.playback.is_recovering() {
+            return None;
+        }
+        let now = self.now.as_ref()?;
+        if now.duration?.saturating_sub(snap.position) > PREPARE_NEXT {
+            return None;
+        }
+        let track = now.queue.get(now.advanced_index(1, true)?)?;
+        let on_disk = track.id.starts_with("local:")
+            || (!now.online_queue && self.downloads.saved.contains_key(&track.id));
+        (!on_disk).then(|| track.id.clone())
     }
 
 

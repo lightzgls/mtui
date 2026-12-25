@@ -91,14 +91,14 @@ const LISTEN_AGAIN_DEPTH: usize = 12;
 const MIN_LIKES_FOR_OLD: usize = 24;
 
 /// One horizontal row of the landing page.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Shelf {
     pub title: String,
     pub cards: Vec<Card>,
 }
 
 /// One card in a shelf.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Card {
     pub title: String,
     /// The second line, as YouTube Music already writes it: "Song • Radiohead",
@@ -133,7 +133,7 @@ pub struct Card {
 }
 
 /// What pressing Enter on a card does.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Target {
     /// A song or video: resolve and play it.
     Play { video_id: String },
@@ -356,7 +356,8 @@ pub fn fetch_personalised(http: &Http, cookies: &Cookies) -> Result<Option<Vec<S
 }
 
 /// Deliver the first screen promptly, then append bounded provider continuations.
-pub fn stream_feed(http: &Http, cookies: Option<&Cookies>, mut emit: impl FnMut(Vec<Shelf>, bool)) -> Result<()> {
+/// Returns whether the feed came from the account rather than the public page.
+pub fn stream_feed(http: &Http, cookies: Option<&Cookies>, mut emit: impl FnMut(Vec<Shelf>, bool)) -> Result<bool> {
     let signed = cookies.and_then(|cookies| browse(http, Some(cookies), HOME_ID).ok())
         .filter(|json| !parse_shelves(json).is_empty());
     let (mut json, session) = match signed {
@@ -412,7 +413,7 @@ pub fn stream_feed(http: &Http, cookies: Option<&Cookies>, mut emit: impl FnMut(
         && let Some(shelf) = fetch_new_music(http) { emit(vec![shelf], false); count += 1; }
     if count < 24 && !titles.iter().any(|title| is_trending_songs(title))
         && let Some(shelf) = fetch_trending(http) { emit(vec![shelf], false); }
-    Ok(())
+    Ok(session.is_some())
 }
 
 fn home_continuation(json: &Value) -> Option<String> {

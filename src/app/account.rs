@@ -25,6 +25,7 @@ pub(super) struct SessionState {
     sign_in_prompted: bool,
     renewal: Renewal,
     renewal_scope: Option<String>,
+    renewal_account: Option<String>,
     pub(super) last_renewal: Option<&'static str>,
 }
 
@@ -51,6 +52,11 @@ impl App {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn begin_renewal_for_test(&mut self) {
+        assert!(self.queue_renewal(SessionTask::Renewing));
+    }
+
     /// The same loop runs in the tray. Only the slow policy check touches disk;
     /// browser startup and renewal remain on a separate, bounded worker.
     pub(super) fn tick_session(&mut self) {
@@ -69,6 +75,7 @@ impl App {
 
     fn queue_renewal(&mut self, task: SessionTask) -> bool {
         self.session.renewal_scope = Cookies::active_report_scope();
+        self.session.renewal_account = Cookies::active_account_key();
         self.session.task = task;
         if self.source.send(Request::RenewMusicSession).is_err() {
             self.session.task = SessionTask::Idle;
@@ -135,6 +142,7 @@ impl App {
             self.request_home();
         }
         let previous_scope = self.session.renewal_scope.take();
+        let previous_account = self.session.renewal_account.take();
         self.session.last_renewal = Some(match &result {
             Ok(()) => "succeeded",
             Err(RenewalFailure::Temporary(_)) => "deferred",
@@ -148,6 +156,10 @@ impl App {
                     // invalidates private data, but isn't a request to stop audio.
                     self.clear_account_actions();
                     self.clear_account_cache();
+                    // The same account's Home stays up while its new one loads.
+                    if previous_account.is_none() || previous_account != Cookies::active_account_key() {
+                        self.clear_home();
+                    }
                     self.reset_library();
                     if self.view == View::Library {
                         self.open_library();
@@ -211,6 +223,7 @@ impl App {
             self.view = View::Library;
         }
         self.clear_account_cache();
+        self.clear_home();
     }
 
     fn clear_account_cache(&mut self) {
@@ -252,6 +265,10 @@ impl App {
 
         self.home_generation = self.home_generation.wrapping_add(1);
         self.home_pending = false;
+    }
+
+    fn clear_home(&mut self) {
+        self.home_saved = false;
         self.home.clear();
         self.home_scroll.clear();
         self.home_shelf = 0;

@@ -1927,6 +1927,64 @@ fn home_order_refresh_and_grid_input_keep_the_selected_song() {
 }
 
 #[test]
+fn the_saved_home_stays_up_until_a_fresh_one_arrives() {
+    let Some(_) = isolated_config("the_saved_home_stays_up_until_a_fresh_one_arrives") else { return };
+    let sign_in = |header: &str| config::Import {
+        browser: "MTUI WebView2".into(), header: header.into(), at: crate::source::sapisid::unix_now(),
+    }.save().unwrap();
+    let shelf = |title: &str| vec![Shelf { title: title.into(), cards: Vec::new() }];
+    let titles = |app: &App| app.home.iter().map(|shelf| shelf.title.clone()).collect::<Vec<_>>();
+    std::fs::create_dir_all(config::dir().unwrap().join("webview")).unwrap();
+    sign_in("SAPISID=me; SIDCC=old");
+
+    let (mut app, _driver, requests) = fixture();
+    app.view = View::Home;
+    app.status = "kept".into();
+    app.show_saved_home(shelf("Saved"));
+    assert_eq!(app.status, "kept");
+    app.start_home();
+    assert!(app.home_pending);
+
+    // Renewal rotates cookies, but it is still the same account.
+    sign_in("SAPISID=me; SIDCC=new");
+    app.apply(Response::SessionRenewed { generation: app.source.session_generation(), result: Ok(()) });
+    assert_eq!(titles(&app), ["Saved"]);
+    assert!(requests.try_iter().any(|r| matches!(r, Request::PersonalHome { .. })));
+
+    app.apply(Response::HomeFailed { generation: app.home_generation });
+    assert_eq!(titles(&app), ["Saved"]);
+    assert!(app.status.contains("showing the previous Home"));
+
+    app.refresh_home();
+    app.apply(Response::Home { generation: app.home_generation, shelves: shelf("Fresh") });
+    assert_eq!(titles(&app), ["Fresh"]);
+
+    // A renewal that ends up on another account must not keep it.
+    app.show_saved_home(shelf("Saved"));
+    app.begin_renewal_for_test();
+    sign_in("SAPISID=someone-else");
+    app.apply(Response::SessionRenewed { generation: app.source.session_generation(), result: Ok(()) });
+    assert!(app.home.is_empty());
+}
+
+#[test]
+fn logging_out_deletes_the_saved_home() {
+    let Some(_) = isolated_config("logging_out_deletes_the_saved_home") else { return };
+    use crate::source::catalog::saved_home;
+    let shelves = vec![Shelf { title: "Private".into(), cards: Vec::new() }];
+    config::Import {
+        browser: "MTUI WebView2".into(), header: "SAPISID=me".into(), at: crate::source::sapisid::unix_now(),
+    }.save().unwrap();
+    saved_home::save(shelves, config::Cookies::active_account_key(), || true).unwrap();
+    assert!(saved_home::load().is_some());
+
+    let (mut app, _driver, _requests) = fixture();
+    app.log_out_music();
+    assert!(!config::dir().unwrap().join("home.json").exists());
+    assert!(saved_home::load().is_none());
+}
+
+#[test]
 fn home_responses_keep_unrelated_page_requests_and_menus_open() {
     let (mut app, _driver, _requests) = fixture();
     app.request_home();
@@ -2243,6 +2301,50 @@ fn seeks_with_known_duration_are_bounded_in_all_active_states() {
             }
         }
     }
+}
+
+#[test]
+fn the_next_song_is_prepared_once_near_the_end_of_the_current_one() {
+    let near_end = Duration::from_secs(200);
+    let prepared = |requests: &Receiver<Request>| requests.try_iter().filter_map(|request| match request {
+        Request::PrepareNext { id } => Some(id), _ => None,
+    }).collect::<Vec<_>>();
+    let (mut app, driver, requests) = fixture();
+    queue(&mut app, RepeatMode::Off, 0);
+    let next = |app: &App| app.upcoming_stream(&app.snapshot());
+
+    state(&driver, PlayState::Playing, Duration::from_secs(190));
+    assert_eq!(next(&app), None, "50 seconds left is too early");
+    state(&driver, PlayState::Paused, near_end);
+    assert_eq!(next(&app), None);
+    state(&driver, PlayState::Playing, near_end);
+    assert_eq!(next(&app).as_deref(), Some("song-1"));
+
+    app.tick_playback();
+    assert!(prepared(&requests).is_empty(), "the queue may still be changing");
+    let earlier = Instant::now() - Duration::from_secs(3);
+    app.playback.should_prepare("song-2", earlier);
+    assert!(!app.playback.should_prepare("song-1", earlier));
+    for _ in 0..5 { app.tick_playback(); }
+    assert_eq!(prepared(&requests), ["song-1"]);
+
+    // Moving another song up prepares that one instead, once it has settled.
+    app.now.as_mut().unwrap().queue.swap(1, 2);
+    assert!(!app.playback.should_prepare("song-2", earlier));
+    for _ in 0..5 { app.tick_playback(); }
+    assert_eq!(prepared(&requests), ["song-2"]);
+
+    // Files on disk, and the end of the queue, need nothing.
+    app.now.as_mut().unwrap().queue[1].id = "local:abc".into();
+    assert_eq!(next(&app), None);
+    queue(&mut app, RepeatMode::Off, 3);
+    assert_eq!(next(&app), None);
+    queue(&mut app, RepeatMode::All, 3);
+    assert_eq!(next(&app).as_deref(), Some("song-0"));
+    queue(&mut app, RepeatMode::One, 1);
+    assert_eq!(next(&app).as_deref(), Some("song-1"));
+    app.now.as_mut().unwrap().duration = None;
+    assert_eq!(next(&app), None);
 }
 
 // SEEK-07: duplicate EOF observations cannot advance two tracks.

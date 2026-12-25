@@ -347,9 +347,14 @@ pub fn sign_out() -> Result<Option<String>> {
     AUTHENTICATION_FAILED.store(false, Ordering::SeqCst);
     // Pending reports were collected under the account being left (or before
     // it signed in). A later account must not inherit that listening history.
-    let pending_warning = crate::source::listening::journal::forget_pending_reports()
+    let pending = crate::source::listening::journal::forget_pending_reports()
         .err()
         .map(|error| format!("could not clear pending playback reports: {error}"));
+    let home = crate::source::catalog::saved_home::forget()
+        .err()
+        .map(|error| format!("could not clear the saved Home: {error}"));
+    let pending_warning =
+        [pending, home].into_iter().flatten().reduce(|first, second| format!("{first}; {second}"));
     let profile = crate::runtime::config::dir()?.join("webview");
     match std::fs::remove_dir_all(&profile) {
         Ok(()) => Ok(pending_warning),

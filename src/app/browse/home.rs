@@ -55,6 +55,15 @@ impl App {
     }
 
 
+    /// Shows the feed kept from an earlier run until a fresh one arrives.
+    pub(in crate::app) fn show_saved_home(&mut self, shelves: Vec<Shelf>) {
+        let status = std::mem::take(&mut self.status);
+        self.apply_home(shelves);
+        self.status = status;
+        self.home_saved = true;
+    }
+
+
     /// Starts a new Home refresh and supersedes earlier responses.
     pub(in crate::app) fn request_home(&mut self) {
         self.home_generation = self.home_generation.wrapping_add(1);
@@ -83,7 +92,7 @@ impl App {
         self.home_pending = false;
         if self.home.is_empty() {
             self.status = "YouTube Music is taking too long -- press r to try again".to_string();
-        } else if self.status == "refreshing the home feed ..." {
+        } else if self.home_saved || self.status == "refreshing the home feed ..." {
             self.status =
                 "YouTube Music is taking too long -- showing the previous Home".to_string();
         }
@@ -95,6 +104,7 @@ impl App {
             return;
         }
         self.home_pending = false;
+        self.home_saved = false;
         if self.view == View::Home {
             self.close_page_actions();
         }

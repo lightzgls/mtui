@@ -196,6 +196,8 @@ pub struct App {
     ///
     /// Distinguishes an empty feed from one that is still loading.
     pub home_pending: bool,
+    /// Home on screen was saved by an earlier run and has not been refreshed.
+    home_saved: bool,
     /// Identifies the latest refresh so late responses cannot mutate it.
     home_generation: u64,
     /// Title of whatever was opened from the landing page, when the track list
@@ -287,6 +289,9 @@ impl App {
         if start_local() {
             app.open_music_list(true);
         } else {
+            if let Some(shelves) = crate::source::catalog::saved_home::load() {
+                app.show_saved_home(shelves);
+            }
             app.start_home();
         }
         if !app.scanning_music() { app.scan_music(); }
@@ -374,6 +379,7 @@ impl App {
             home_scroll: Vec::new(),
             art: ArtCache::default(),
             home_pending: false,
+            home_saved: false,
             home_generation: 0,
             browsing: None,
             browsing_endpoint: None,

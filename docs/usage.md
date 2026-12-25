@@ -592,6 +592,10 @@ with the former click-to-stop preference enabled keep these controls enabled.
 | Windows | `%APPDATA%\mtui` |
 | Linux / macOS | `$XDG_CONFIG_HOME/mtui`, or `~/.config/mtui` |
 
+MTUI keeps the last Home feed there as `home.json` and shows it at startup while a
+fresh one loads. It is shown only to the account it belongs to, and logging out
+deletes it.
+
 Downloaded tools are kept separately under `%LOCALAPPDATA%\mtui` on Windows or
 `$XDG_CACHE_HOME/mtui` (default `~/.cache/mtui`) on Linux/macOS. Relative XDG
 configuration/cache paths are ignored in favor of the defaults. Program files
@@ -601,7 +605,9 @@ signing in or downloading all playback tools again.
 **Resource use.** Each active stream uses a 1 MiB audio ring buffer, a 2 MiB
 packet cache for MP4 interleaving, and 24 reusable 1,024-frame blocks of
 decoded audio (192 KiB for stereo). A stream change may briefly overlap two
-streams. Browsing the queue does not start audio downloads. External resolver
+streams. Browsing the queue does not start audio downloads. In the last 45 seconds
+of a song, MTUI looks up the stream of the next one so it can start sooner; no
+audio is downloaded until it plays. External resolver
 tools use additional memory while running, especially when a JavaScript
 runtime is required. MTUI holds one current cover, and its
 Home/artist artwork LRU is capped at 32 images with a raw RGB budget of about

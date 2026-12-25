@@ -9,6 +9,8 @@ use crate::source::listening::Listening;
 
 use super::MAX_AUTO_SKIPS;
 
+const UPCOMING_SETTLED: Duration = Duration::from_secs(2);
+
 /// A deferred seek belongs to exactly one unresolved track.
 pub(in crate::app) struct PendingTrack {
     id: String,
@@ -31,6 +33,14 @@ pub(in crate::app) struct PlaybackState {
     automatic: bool,
     skips: u8,
     listening: Option<(Track, Listening)>,
+    upcoming: Option<Upcoming>,
+}
+
+/// The song the queue would play next, and whether its stream was asked for.
+struct Upcoming {
+    id: String,
+    since: Instant,
+    requested: bool,
 }
 
 impl PlaybackState {
@@ -73,6 +83,23 @@ impl PlaybackState {
         self.failure = None;
         self.automatic = automatic;
         self.recovery = None;
+        self.upcoming = None;
+    }
+
+    /// Whether to prepare `id` now: once, after it has been next for a moment.
+    /// Reordering the queue must not start work for every song that passes by.
+    pub(in crate::app) fn should_prepare(&mut self, id: &str, now: Instant) -> bool {
+        match &mut self.upcoming {
+            Some(upcoming) if upcoming.id == id => {
+                let due = !upcoming.requested && now.duration_since(upcoming.since) >= UPCOMING_SETTLED;
+                upcoming.requested |= due;
+                due
+            }
+            _ => {
+                self.upcoming = Some(Upcoming { id: id.into(), since: now, requested: false });
+                false
+            }
+        }
     }
 
     /// Only a matching answer releases this track's deferred seek.

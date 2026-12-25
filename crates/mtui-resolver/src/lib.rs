@@ -384,6 +384,19 @@ impl Resolver {
         true
     }
 
+    /// Keeps a complete stream another resolver verified with `session`.
+    /// Ignored when this resolver has moved to a different session since.
+    pub fn insert_verified(
+        &mut self,
+        video_id: &str,
+        stream: ResolvedStream,
+        session: Option<&PlaybackSession>,
+    ) {
+        if self.session.as_ref() == session {
+            self.cache.insert(video_id.to_string(), stream);
+        }
+    }
+
     /// Whether a reusable URL is already cached, without doing network work.
     pub fn is_cached(&mut self, video_id: &str) -> bool {
         self.cache.get(video_id).is_some()

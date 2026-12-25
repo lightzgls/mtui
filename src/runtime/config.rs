@@ -138,6 +138,18 @@ impl Cookies {
         format!("{:x}", Sha256::digest(self.header.as_bytes()))
     }
 
+    /// Names the signed-in account without storing cookies. Unlike the report
+    /// scope, it survives the cookie rotation of an ordinary renewal.
+    pub fn account_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+
+        format!("{:x}", Sha256::digest(format!("mtui-account:{}", self.sapisid)))
+    }
+
+    pub fn active_account_key() -> Option<String> {
+        Self::available().ok().flatten().map(|cookies| cookies.account_key())
+    }
+
     pub fn active_report_scope() -> Option<String> {
         Self::available().ok().flatten().map(|cookies| cookies.report_scope())
     }

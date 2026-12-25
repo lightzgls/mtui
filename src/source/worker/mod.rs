@@ -43,6 +43,7 @@ use anyhow::{Context, Result, bail};
 use crate::source::catalog::artist::{self, ArtistPage};
 use crate::source::cover::{self, Cover};
 use crate::source::catalog::home::{self, Shelf};
+use crate::source::catalog::saved_home;
 use crate::source::http::Http;
 use crate::source::youtube::account::Session;
 use crate::source::worker::inbox::{Inbox, Kind};
@@ -61,15 +62,63 @@ struct CompletionRequest {
     /// resume playback. Background replacements carry no title.
     title: Option<String>,
     bypass_cache: bool,
+    /// The song after this one. Nobody is waiting for it yet.
+    upcoming: bool,
 }
 
 impl CompletionRequest {
     fn can_share(&self, newer: &Self) -> bool {
-        self.title.is_none() && newer.bypass_cache && self.id == newer.id
+        self.id == newer.id && (self.upcoming || (self.title.is_none() && newer.bypass_cache))
+    }
+}
+
+/// Completion work waiting its turn. The song being played always goes first.
+#[derive(Default)]
+struct Waiting {
+    play: Option<CompletionRequest>,
+    upcoming: Option<CompletionRequest>,
+}
+
+impl Waiting {
+    fn add(&mut self, request: CompletionRequest) {
+        if request.upcoming {
+            self.upcoming = Some(request);
+            return;
+        }
+        // A recovery stays on the same song. Anything else is a new song, with
+        // its own next one.
+        if !request.bypass_cache {
+            self.upcoming = None;
+        }
+        self.play = Some(request);
+    }
+
+    fn take(&mut self) -> Option<CompletionRequest> {
+        self.play.take().or_else(|| self.upcoming.take())
+    }
+
+    fn supersedes(&self, running: &CompletionRequest) -> bool {
+        self.play.as_ref().is_some_and(|next| !running.can_share(next))
+            || (running.upcoming && self.upcoming.as_ref().is_some_and(|next| next.id != running.id))
+    }
+
+    /// Puts an upcoming song back after a recovery of the current one took over.
+    fn put_back(&mut self, stopped: CompletionRequest) {
+        if stopped.upcoming
+            && self.upcoming.is_none()
+            && self.play.as_ref().is_some_and(|next| next.bypass_cache)
+        {
+            self.upcoming = Some(stopped);
+        }
     }
 }
 
 pub enum Request {
+    /// Finds and verifies the stream of the song that plays next. Answered into
+    /// the stream cache rather than to the UI.
+    PrepareNext { id: String },
+    /// A prepared stream on its way from the completion worker to the cache.
+    Prepared { id: String, stream: StreamUrl, session: Option<PlaybackSession> },
     ListeningHistory { request_id: PageRequestId },
     Library {
         request_id: u64,
@@ -412,12 +461,13 @@ impl SourceWorker {
         let spawn_res_tx = res_tx.clone();
         let complete_res_tx = res_tx.clone();
         let complete_yt = yt.clone();
+        let complete_req_tx = req_tx.clone();
         let account_fallback = Arc::<AtomicBool>::default();
         let (source_fallback, complete_fallback) = (account_fallback.clone(), account_fallback.clone());
 
         thread::Builder::new()
             .name("mtui-stream-completion".to_string())
-            .spawn(move || run_completions(complete_yt, complete_rx, complete_res_tx, complete_fallback))
+            .spawn(move || run_completions(complete_yt, complete_rx, complete_res_tx, complete_req_tx, complete_fallback))
             .context("failed to spawn stream completion worker")?;
 
         let handle = thread::Builder::new()
@@ -519,7 +569,7 @@ impl SourceWorker {
             Request::Cover { .. } => self.cover_tx.send(req).context("cover worker is gone"),
             Request::Art { .. } => self.art_tx.send(req).context("artwork worker is gone"),
             Request::PersonalHome { generation } => {
-                spawn_personal_home(self.res_tx.clone(), generation);
+                spawn_personal_home(self.res_tx.clone(), generation, self.account_generation.clone());
                 Ok(())
             }
             Request::MusicSignIn { recover } => {
@@ -595,6 +645,8 @@ impl SourceWorker {
 /// would leave whoever hit it re-reading [`SourceWorker::send`] to guess.
 fn name(req: &Request) -> &'static str {
     match req {
+        Request::PrepareNext { .. } => "PrepareNext",
+        Request::Prepared { .. } => "Prepared",
         Request::Library { .. } => "Library",
         Request::Rating { .. } => "Rating",
         Request::SetRating { .. } => "SetRating",
@@ -681,35 +733,46 @@ fn run_completions(
     yt: YouTube,
     rx: Receiver<CompletionRequest>,
     tx: Sender<Response>,
+    prepared: Sender<Request>,
     account_fallback: Arc<AtomicBool>,
 ) {
     let Ok(mut resolver) = Resolver::new(yt.bin()) else {
         return;
     };
-    resolver.set_account_fallback(account_fallback);
+    let no_account = Arc::<AtomicBool>::default();
     resolver.set_js_runtime(yt.js_runtime().map(str::to_string));
     resolver.set_pot_provider(
         yt.pot_plugin_dir().map(str::to_string),
         yt.pot_server_home().map(str::to_string),
     );
-    let pending = std::cell::RefCell::new(None);
-    while let Some(mut request) = pending.take().or_else(|| rx.recv().ok()) {
+    let waiting = std::cell::RefCell::new(Waiting::default());
+    loop {
         // Only the newest queued track can still benefit from expensive work.
         while let Ok(newer) = rx.try_recv() {
-            request = newer;
+            waiting.borrow_mut().add(newer);
         }
+        let next = waiting.borrow_mut().take();
+        let Some(mut request) = next else {
+            let Ok(newer) = rx.recv() else { break };
+            waiting.borrow_mut().add(newer);
+            continue;
+        };
+        // A song that may never play is not worth using the account for.
+        resolver.set_account_fallback(
+            if request.upcoming { no_account.clone() } else { account_fallback.clone() },
+        );
         let session = playback_session();
         resolver.set_session(session.clone());
         let started = Instant::now();
         let superseded = || {
             loop {
                 match rx.try_recv() {
-                    Ok(next) => { pending.replace(Some(next)); }
+                    Ok(next) => waiting.borrow_mut().add(next),
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => return true,
                 }
             }
-            pending.borrow().as_ref().is_some_and(|next| !request.can_share(next))
+            waiting.borrow().supersedes(&request)
         };
         // A recovery must invalidate even a recently cached replacement: that
         // replacement can itself be the URL which just stopped decoding.
@@ -719,21 +782,46 @@ fn run_completions(
                 bypass_cache: request.bypass_cache,
             }, &superseded)
             .map_err(|error| error.to_string());
-        if superseded() { continue; }
+        if superseded() {
+            waiting.borrow_mut().put_back(request);
+            continue;
+        }
         // The first 403 often arrives while this same song is already
         // obtaining a complete URL. Answer both with one fresh result.
-        // A cached or failed replacement must still be retried.
-        if let Some(recovery) = pending.take() {
-            if stream.as_ref().is_ok_and(|s| s.source != mtui_resolver::ResolveSource::Cache)
+        // A cached or failed replacement must still be retried. An upcoming
+        // song can also have started playing meanwhile, and any good result
+        // will do for that.
+        let newer = waiting.borrow_mut().play.take();
+        if let Some(newer) = newer {
+            if stream.as_ref().is_ok_and(|s| !newer.bypass_cache || s.source != mtui_resolver::ResolveSource::Cache)
                 && session == playback_session()
             {
-                request = recovery;
+                request = newer;
             } else {
-                pending.replace(Some(recovery));
+                waiting.borrow_mut().play = Some(newer);
                 continue;
             }
         }
         let elapsed = started.elapsed().as_millis();
+        if request.upcoming {
+            // A failure is not reported: the song is tried again when it plays.
+            match stream {
+                Ok(stream) => {
+                    crate::runtime::diagnostics::info(
+                        "source",
+                        &format!("next song prepared in {elapsed} ms via {:?}", stream.source),
+                    );
+                    if prepared.send(Request::Prepared { id: request.id, stream, session }).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => crate::runtime::diagnostics::warn(
+                    "source",
+                    &format!("next song could not be prepared after {elapsed} ms"),
+                ),
+            }
+            continue;
+        }
         match &stream {
             Ok(stream) => crate::runtime::diagnostics::info(
                 "source",
@@ -834,6 +922,7 @@ fn run_source_loop(
                                                 id,
                                                 title: None,
                                                 bypass_cache: false,
+                                                upcoming: false,
                                             })
                                             .ok()
                                         });
@@ -846,6 +935,7 @@ fn run_source_loop(
                                             id: id.clone(),
                                             title: Some(title.clone()),
                                             bypass_cache: false,
+                                            upcoming: false,
                                         })
                                         .is_ok()
                                     }) {
@@ -865,6 +955,7 @@ fn run_source_loop(
                                 id: id.clone(),
                                 title: Some(title.clone()),
                                 bypass_cache: true,
+                                upcoming: false,
                             })
                             .is_ok()
                         }) {
@@ -894,6 +985,26 @@ fn run_source_loop(
                     ),
                 }
                 Response::Resolved { id, title, stream }
+            }
+            Request::PrepareNext { id } => {
+                if let Ok(active) = resolver.as_mut() {
+                    active.set_session(playback_session());
+                    if !active.is_cached(&id)
+                        && let Some(tx) = complete_tx
+                    {
+                        let _ = tx.send(CompletionRequest {
+                            id, title: None, bypass_cache: false, upcoming: true,
+                        });
+                    }
+                }
+                continue;
+            }
+            Request::Prepared { id, stream, session } => {
+                if let Ok(active) = resolver.as_mut() {
+                    active.set_session(playback_session());
+                    active.insert_verified(&id, stream, session.as_ref());
+                }
+                continue;
             }
             Request::Shutdown => break,
             // Routed to the cover, library, page or sign-in threads by `send`.
@@ -925,7 +1036,8 @@ fn playback_session() -> Option<PlaybackSession> {
     })
 }
 
-fn spawn_personal_home(tx: Sender<Response>, generation: u64) {
+fn spawn_personal_home(tx: Sender<Response>, generation: u64, session: Arc<AtomicU64>) {
+    let expected = session.load(Ordering::SeqCst);
     let report = tx.clone();
     if thread::Builder::new()
         .name("mtui-personal-home".to_string())
@@ -938,11 +1050,24 @@ fn spawn_personal_home(tx: Sender<Response>, generation: u64) {
                 // This avoids keeping two JSON trees and two card collections
                 // alive during startup just to race them.
                 let cookies = Cookies::available().ok().flatten();
-                home::stream_feed(&http, cookies.as_ref(), |shelves, first| {
+                let mut feed = Vec::new();
+                let personal = home::stream_feed(&http, cookies.as_ref(), |shelves, first| {
+                    feed.extend_from_slice(&shelves);
                     let response = if first { Response::Home { generation, shelves } }
                         else { Response::HomeMore { generation, shelves } };
                     let _ = tx.send(response);
                 })?;
+                // An expired session yields the public page, which is not what
+                // this account should see at its next launch.
+                if personal == cookies.is_some()
+                    && let Err(error) = saved_home::save(
+                        feed,
+                        cookies.map(|cookies| cookies.account_key()),
+                        || session.load(Ordering::SeqCst) == expected,
+                    )
+                {
+                    crate::runtime::diagnostics::warn("home", &format!("{error:#}"));
+                }
                 Ok(())
             })();
             if response.is_err() { let _ = tx.send(Response::HomeFailed { generation }); }
@@ -1376,8 +1501,8 @@ mod tests {
 
     #[test]
     fn only_recovery_of_the_same_native_start_can_share_verification() {
-        let check = CompletionRequest { id: "a".into(), title: None, bypass_cache: false };
-        let mut newer = CompletionRequest { id: "a".into(), title: Some("A".into()), bypass_cache: true };
+        let check = CompletionRequest { id: "a".into(), title: None, bypass_cache: false, upcoming: false };
+        let mut newer = CompletionRequest { id: "a".into(), title: Some("A".into()), bypass_cache: true, upcoming: false };
         assert!(check.can_share(&newer));
         assert!(!newer.can_share(&newer));
         newer.bypass_cache = false;
@@ -1385,6 +1510,116 @@ mod tests {
         newer.bypass_cache = true;
         newer.id = "b".into();
         assert!(!check.can_share(&newer));
+    }
+
+    fn completion(id: &str, bypass_cache: bool, upcoming: bool) -> CompletionRequest {
+        CompletionRequest { id: id.into(), title: None, bypass_cache, upcoming }
+    }
+
+    fn waiting(requests: Vec<CompletionRequest>) -> Waiting {
+        let mut waiting = Waiting::default();
+        requests.into_iter().for_each(|request| waiting.add(request));
+        waiting
+    }
+
+    #[test]
+    fn preparing_the_next_song_never_delays_the_one_playing() {
+        let (current, next) = (|| completion("a", false, false), || completion("b", false, true));
+        // Queued behind the current song's own verification, without stopping it.
+        let mut queue = waiting(vec![current(), next()]);
+        assert!(!waiting(vec![next()]).supersedes(&current()));
+        assert_eq!(queue.take().unwrap().id, "a");
+        assert_eq!(queue.take().unwrap().id, "b");
+
+        // A recovery interrupts it and it resumes afterwards.
+        let mut queue = waiting(vec![completion("a", true, false)]);
+        assert!(queue.supersedes(&next()));
+        queue.put_back(next());
+        assert_eq!(queue.take().unwrap().id, "a");
+        assert_eq!(queue.take().unwrap().id, "b");
+
+        // Choosing another song drops it, queued or running.
+        let mut queue = waiting(vec![next(), completion("c", false, false)]);
+        assert!(queue.supersedes(&next()));
+        queue.put_back(next());
+        assert_eq!(queue.take().unwrap().id, "c");
+        assert!(queue.take().is_none());
+
+        // Playing the prepared song keeps the work; a changed queue replaces it.
+        assert!(!waiting(vec![completion("b", false, false)]).supersedes(&next()));
+        assert!(!waiting(vec![next()]).supersedes(&next()));
+        assert!(waiting(vec![completion("d", false, true)]).supersedes(&next()));
+    }
+
+    #[test]
+    fn a_prepared_song_starts_from_the_cache_unless_the_account_changed() {
+        let stream = || StreamUrl {
+            url: "https://example.com/b.m4a".into(), expires_at: None, content_length: None,
+            format: mtui_resolver::AudioFormat { itag: Some(140) },
+            source: mtui_resolver::ResolveSource::YtDlp,
+        };
+        let (request_tx, request_rx) = channel();
+        let (response_tx, response_rx) = channel();
+        let (complete_tx, complete_rx) = channel();
+        let other = Some(PlaybackSession::new("SAPISID=someone-else", "someone-else"));
+        for request in [
+            Request::Prepared { id: "a".into(), stream: stream(), session: other },
+            Request::PrepareNext { id: "a".into() },
+            Request::Prepared { id: "b".into(), stream: stream(), session: playback_session() },
+            Request::PrepareNext { id: "b".into() },
+            Request::Resolve { id: "b".into(), title: "B".into(), bypass_cache: false },
+            Request::Shutdown,
+        ] {
+            request_tx.send(request).unwrap();
+        }
+        run_source_loop(
+            YouTube::default(), request_rx, response_tx, &AtomicU64::new(1),
+            Ok(Resolver::new("yt-dlp").unwrap()), Some(&complete_tx),
+        );
+        assert!(matches!(response_rx.recv().unwrap(), Response::Resolved { id, stream: Ok(stream), .. }
+            if id == "b" && stream.source == mtui_resolver::ResolveSource::Cache));
+        assert!(response_rx.try_recv().is_err());
+        // Only the song from the other account still needs work.
+        let wanted: Vec<_> = complete_rx.try_iter().map(|r: CompletionRequest| (r.id, r.upcoming)).collect();
+        assert_eq!(wanted, [("a".to_string(), true)]);
+    }
+
+    // Point the configuration folder at an empty one to run this signed out.
+    #[test]
+    #[ignore = "hits YouTube and requires MTUI_YT_DLP"]
+    fn live_prepared_songs_start_at_once_and_home_is_saved() {
+        use std::time::Duration;
+        let yt = YouTube::new(std::env::var("MTUI_YT_DLP").unwrap())
+            .with_js_runtime(std::env::var("MTUI_JS_RUNTIME").ok());
+        let worker = SourceWorker::spawn(yt).unwrap();
+        let answer = |limit: u64, wanted: &dyn Fn(&Response) -> bool| {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(limit) {
+                match worker.poll() {
+                    Some(response) if wanted(&response) => return Some((started.elapsed(), response)),
+                    _ => thread::sleep(Duration::from_millis(1)),
+                }
+            }
+            None
+        };
+        let resolve = |id: &str| {
+            worker.send(Request::Resolve { id: id.into(), title: String::new(), bypass_cache: false }).unwrap();
+            let (took, response) = answer(45, &|r| matches!(r, Response::Resolved { .. })).unwrap();
+            let Response::Resolved { stream, .. } = response else { unreachable!() };
+            (took, stream.unwrap().source)
+        };
+        println!("not prepared: {:?}", resolve("14OBXAjgj7U"));
+        worker.send(Request::PrepareNext { id: "aqz-KE-bpKQ".into() }).unwrap();
+        worker.send(Request::PersonalHome { generation: 1 }).unwrap();
+        println!("home after {:?}", answer(20, &|r| matches!(r, Response::Home { .. })).unwrap().0);
+        // Long enough for the first song's replacement and then the next song.
+        let _ = answer(35, &|_| false);
+        let prepared = resolve("aqz-KE-bpKQ");
+        println!("prepared: {prepared:?}");
+        assert_eq!(prepared.1, mtui_resolver::ResolveSource::Cache);
+        let started = Instant::now();
+        let shelves = saved_home::load().expect("the feed should have been saved");
+        println!("saved home: {} shelves read in {:?}", shelves.len(), started.elapsed());
     }
 
     #[test]
