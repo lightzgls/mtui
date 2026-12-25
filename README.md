@@ -57,10 +57,11 @@ A lightweight YouTube Music player with cover art, lyrics, playlists, and contro
 
 - Search songs, artists, albums, playlists, and videos; browse personalized Home and saved playlists.
 - Expand an artist's Top songs or play the full available list; follow linked artist names from playlists, Library, and Related.
+- Save songs as M4A, MP3, or FLAC and play them offline. Pause, skip, reorder, or retry downloads; the queue survives closing MTUI.
 - Native AAC playback, live streams, queue management, seeking, shuffle, repeat, and audio output selection.
 - Like songs, share links, save to playlists, and sync listening history with your signed-in account.
 - Lyrics, including synced lyrics when available, plus comments and related music.
-- Solid colors drawn from the cover, pixel or ASCII artwork, and keyboard and mouse navigation.
+- Solid colors drawn from the cover or one you choose, pixel or ASCII artwork, and keyboard and mouse navigation.
 - Optional key hints beside controls, a shared song action menu, and a cleaner player without repeated song details or page totals.
 - Optional Discord Rich Presence and Windows tray controls. Reopening MTUI restores the running session.
 - Windows media controls and Linux MPRIS publish the track, artist, playback state, and timeline; desktop widgets and media keys control the same player.
@@ -78,19 +79,23 @@ curl -fsSL https://github.com/lightzgls/mtui/releases/latest/download/install.sh
 
 The installer detects Debian/Ubuntu, Fedora, Arch, and openSUSE, verifies the download, and installs both the player and sign-in helper. Only missing system libraries need `sudo`; no Rust or compiler is needed. MTUI is installed for your user so in-app updates need no root access. Prebuilt Linux releases require glibc 2.34+; ARM and Alpine/musl need separate builds. A `.deb` and manual archive are also available. See the [Linux installation guide](docs/usage.md#installation), including how to inspect the script before running it.
 
-After installing, open a new terminal and type **`mtui`**. To uninstall, close MTUI and run **`mtui-uninstall`**. This removes the app and **all MTUI data**, including settings, saved sign-in sessions, history, logs, caches, and downloaded tools.
+After installing, open a new terminal and type **`mtui`**. To uninstall, close MTUI and run **`mtui-uninstall`**. This removes the app and **all MTUI data**, including settings, saved sign-in sessions, history, logs, caches, and tools that older versions downloaded.
 
 MTUI updates itself: it downloads new versions in the background and installs them when you close it. Turn this off with **Settings → Automatic updates**, or open **Settings → Updates** to install a newer version at once. This works on Windows and writable Linux installations, independently of the Linux distribution. System-managed Linux packages still use their package manager. Settings label their platform support; tray controls remain Windows-only. See the [settings support table](docs/usage.md#settings-support) and [upgrade instructions](docs/usage.md#installation) for older Linux copies.
 
 Playing and saving music, including as MP3 or FLAC, need nothing besides MTUI. Sign-in uses Microsoft Edge WebView2 on Windows and WebKitGTK on Linux; playback runs without a browser window. Minimal Linux systems may need additional system libraries.
 
+Settings and sessions live in `%APPDATA%\mtui` on Windows, or `$XDG_CONFIG_HOME/mtui` (default `~/.config/mtui`) on Linux/macOS. Upgrades preserve your data. MTUI no longer uses the helper tools that versions up to 0.12.1 downloaded, so you can delete them after updating. They are in `%LOCALAPPDATA%\mtui\bin`, or `mtui/bin` in your cache folder on Linux/macOS. See the [usage guide](docs/usage.md) for setup and platform details.
+
+## Account
+
 Search and playback work without an account. Press **M** or open **Menu → Account & Sessions** to sign in for personalized Home and radio queues, playlists, likes, and listening-history sync. YouTube account history must be enabled for history writes.
 
-Age-restricted songs play once you are signed in, because YouTube gives them only to accounts. To keep your account out of playback entirely, turn off **Settings → Play age-restricted songs**. Downloads never use your account, so these songs cannot be saved.
+**Staying signed in.** While MTUI is open, it renews your sign-in with a small request to YouTube every ten minutes, as an open YouTube tab does. It never opens a browser for that. It asks you to sign in again only when YouTube refuses the renewal, for example after you change your password.
 
-MTUI renews your sign-in by itself while it is open, with a small request to YouTube every ten minutes, as an open YouTube tab does. It never opens a browser for that. Only when YouTube refuses to renew the sign-in, for example after you change your password, does MTUI ask you to press **M** and sign in again.
+**Age-restricted songs** play once you are signed in, because YouTube gives them only to accounts. To keep your account out of playback entirely, turn off **Settings → Play age-restricted songs**. Songs that need YouTube Premium do not play.
 
-Settings and sessions live in `%APPDATA%\mtui` on Windows, or `$XDG_CONFIG_HOME/mtui` (default `~/.config/mtui`) on Linux/macOS. Downloaded tools are kept separately in `%LOCALAPPDATA%\mtui` or `$XDG_CACHE_HOME/mtui` (default `~/.cache/mtui`). Upgrades preserve your data. See the [usage guide](docs/usage.md) for setup and platform details.
+**Downloads** never use your account, so age-restricted songs cannot be saved.
 
 ## Controls
 
@@ -102,6 +107,8 @@ Settings and sessions live in `%APPDATA%\mtui` on Windows, or `$XDG_CONFIG_HOME/
 | `+` / `-`, `m` | Volume in 5% steps, mute |
 | `Tab` / `1`–`4` | Queue, Lyrics, Related, Comments |
 | `Ctrl-K`, `Ctrl-P` | App menu, playback actions |
+| `Ctrl-D` | Download the selected song |
+| `M` | Sign in |
 | `S`, `?` | Settings, full keyboard help |
 | `Esc`, `q` | Back, quit |
 
@@ -109,9 +116,17 @@ Click cards, links, tabs, and player controls. Artist sections have mouse paging
 
 ## Resource use
 
-![Windows Task Manager showing two MTUI processes using 25.3 MB total](assets/previews/resource-usage.png)
+MTUI plays and saves music by itself. No browser or other helper program runs beside it.
 
-Task Manager snapshot of MTUI v0.11.4 during playback: **25.3 MB total across two MTUI processes**, with **0.3% CPU at capture**. Usage varies with playback, artwork, sign-in, and helper tools; this is one snapshot, not a long-session benchmark.
+| While you… | Memory |
+|---|---|
+| listen to a song | about **15 MB** |
+| search, skip, and save songs at the same time | up to **37 MB** |
+| sign in | about 130 MB more, until the sign-in window closes |
+
+Playing a song takes about 3% of one CPU core, which is 0.2% of a 16-thread processor. The sign-in window is a real browser and opens only when you press **M**.
+
+Measured on Windows 11 in a standard console window, counting MTUI and everything it starts, but not the terminal. Your numbers depend on your terminal, artwork style, and cover size. Versions up to 0.12.1 need far more, because they run yt-dlp and other tools. To measure it yourself, see the [testing guide](docs/testing.md#measuring-memory).
 
 ## Development
 

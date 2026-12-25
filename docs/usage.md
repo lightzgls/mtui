@@ -98,7 +98,7 @@ Open **Settings → Updates** to check for a newer stable version, then select
 the archive, stages and checks both executables, closes the UI, replaces both,
 and restarts in the same terminal. A failed download or compatibility check
 leaves the running copy intact; failed replacement or restart restores both old
-executables. Account data and downloaded tools are retained. Updating
+executables. Your settings, sign-in and songs are kept. Updating
 does not silently upgrade system libraries; rerun the installer if a future
 version needs additional ones.
 
@@ -598,11 +598,12 @@ MTUI keeps the last Home feed there as `home.json` and shows it at startup while
 fresh one loads. It is shown only to the account it belongs to, and logging out
 deletes it.
 
-Downloaded tools are kept separately under `%LOCALAPPDATA%\mtui` on Windows or
-`$XDG_CACHE_HOME/mtui` (default `~/.cache/mtui`) on Linux/macOS. Relative XDG
-configuration/cache paths are ignored in favor of the defaults. Program files
-and these data directories are separate; reinstalling the app does not require
-signing in or downloading the tools again. YouTube's player script, which only
+Relative XDG configuration paths are ignored in favor of the default. Program
+files and this directory are separate; reinstalling the app does not require
+signing in again. Tools that versions up to 0.12.1 downloaded are no longer used
+and can be deleted after updating. They are in `%LOCALAPPDATA%\mtui\bin` on Windows or
+`$XDG_CACHE_HOME/mtui/bin` (default `~/.cache/mtui/bin`) on Linux/macOS.
+YouTube's player script, which only
 age-restricted songs need, is kept in the configuration directory as
 `player-script.js` for three days.
 
