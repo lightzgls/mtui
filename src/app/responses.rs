@@ -79,6 +79,7 @@ impl App {
             Response::Playlists { request_id, choices } => self.apply_playlists(request_id, choices),
             Response::PlaylistSaved { request_id, result } => self.apply_playlist_saved(request_id, result),
             Response::PlaylistChanged { request_id, result } => self.apply_playlist_change(request_id, result),
+            Response::MoreTracks { request_id, token, more } => self.apply_more_tracks(request_id, &token, more),
             Response::Results { tracks, .. } => {
                 let tracks = match tracks {
                     Ok(tracks) => tracks,

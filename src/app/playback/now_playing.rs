@@ -173,6 +173,8 @@ pub struct NowPlaying {
     /// given up paging itself. All three mean the same thing here -- there is
     /// nothing more to ask for -- and the queue simply ends as it always did.
     pub(in crate::app) continuation: Option<String>,
+    /// A shuffled list: the rest of it is fetched at once and mixed in.
+    pub(in crate::app) mix_rest: bool,
     /// Set while a page is in flight, so the low-water check fires once rather
     /// than on every track for as long as the round trip takes.
     pub(in crate::app) topping_up: bool,
@@ -254,6 +256,7 @@ impl NowPlaying {
             // with no queue cannot be applied to it.
             queue_epoch: 0,
             continuation: None,
+            mix_rest: false,
             topping_up: false,
             topup_failures: 0,
             dropped: VecDeque::new(),
@@ -355,7 +358,7 @@ impl NowPlaying {
             .and_then(|index| self.queue.get(index))
             .cloned()?;
 
-        if self.artist.is_empty() {
+        if self.artist.is_empty() || self.artist == crate::source::UNKNOWN_ARTIST {
             self.artist = track.uploader.clone();
         }
         if self.artist_ref.is_none() {
@@ -588,6 +591,35 @@ impl NowPlaying {
         added
     }
 
+    /// Takes the next page of a playlist, album or podcast: every song in it, in
+    /// order, or spread evenly over what is still to play when it is shuffled.
+    pub(in crate::app) fn extend_list(&mut self, page: QueuePage) {
+        self.topup_failures = 0;
+        self.continuation = page.continuation;
+        let mut tracks = page.tracks;
+        if !self.mix_rest {
+            self.queue.append(&mut tracks);
+            return;
+        }
+        let first = self.playing.map_or(0, |playing| playing + 1).min(self.queue.len());
+        let upcoming = self.queue.split_off(first);
+        shuffle_tracks(&mut tracks);
+        let mut added = vec![false; upcoming.len()];
+        added.resize(upcoming.len() + tracks.len(), true);
+        shuffle_tracks(&mut added);
+        let cursor = &mut self.cursor[Tab::UpNext.index()];
+        let selected = cursor.checked_sub(first);
+        let (mut upcoming, mut tracks) = (upcoming.into_iter().enumerate(), tracks.into_iter());
+        for added in added {
+            if added {
+                self.queue.extend(tracks.next());
+            } else if let Some((row, track)) = upcoming.next() {
+                if selected == Some(row) { *cursor = self.queue.len(); }
+                self.queue.push(track);
+            }
+        }
+    }
+
     /// The Related tab flattened into rows.
     ///
     /// It arrives as shelves -- "You might also like", "Recommended playlists"
@@ -618,7 +650,7 @@ pub enum RelatedRow<'a> {
 /// Fisher-Yates with a tiny local xorshift state. Pulling a random-number
 /// crate into the player solely to reorder at most 66 already-held tracks
 /// would cost more code and dependency surface than the feature warrants.
-pub(in crate::app) fn shuffle_tracks(tracks: &mut [Track]) {
+pub(in crate::app) fn shuffle_tracks<T>(tracks: &mut [T]) {
     let mut state = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

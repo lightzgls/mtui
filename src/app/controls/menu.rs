@@ -569,7 +569,7 @@ impl App {
             View::Artist => self.artist_action_items(),
             View::Playing => self.playing_action_items(),
         };
-        if self.view==View::Tracks && self.collection.is_some() && !self.results.is_empty() {
+        if self.view==View::Tracks && self.collection.as_ref().is_some_and(|details| !details.podcast) && !self.results.is_empty() {
             items.push(MenuItem::action("Download album / playlist",None,!self.page_loading(),Some("Collection"),MenuAction::DownloadCollection));
         }
         if let Some(track) = self.download_selection() {

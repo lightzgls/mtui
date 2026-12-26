@@ -243,10 +243,13 @@ fn draw(
         search_header(frame, layout.header, &page, tiles, mouse, graphics);
     }
     let list = layout.list;
+    let noun = page.details.map_or("songs", Details::noun);
     if page.tracks.is_empty() {
         let text = page.error.map(str::to_owned).unwrap_or_else(|| {
             if page.busy {
-                "Loading songs…".to_owned()
+                format!("Loading {noun}…")
+            } else if page.details.is_some_and(|details| details.podcast) {
+                "This podcast has no playable episodes yet.".to_owned()
             } else if page.details.is_some() {
                 "This playlist has no playable songs yet.".to_owned()
             } else if page.title.is_empty() {
@@ -462,27 +465,31 @@ fn collection_header(
     } else {
         &details.title
     };
+    let noun = details.noun();
     let count = if let Some(error) = page.error {
         error.to_owned()
     } else if page.busy {
-        "Loading songs…".to_owned()
+        format!("Loading {noun}…")
     } else if details.truncated {
         format!(
-            "{} songs loaded • incomplete • r to retry",
+            "{} {noun} loaded • incomplete • r to retry",
             page.tracks.len()
         )
+    } else if details.more.is_some() {
+        format!("{} {noun} loaded • more load as you scroll", page.tracks.len())
     } else {
         format!(
-            "{} songs • {}",
+            "{} {noun} • {}",
             page.tracks.len(),
             clock(page.tracks.iter().filter_map(|track| track.duration).sum())
         )
     };
     let pages = page.tracks.len().div_ceil(PAGE_SIZE);
     let mut title_width = text.width;
-    if pages > 1 && !page.busy {
+    if details.has_pages(page.tracks.len()) && !page.busy {
         let current = page.selected / PAGE_SIZE + 1;
-        let counter = format!(" {current}/{pages} ");
+        let more = details.more.is_some();
+        let counter = format!(" {current}/{pages}{} ", if more { "+" } else { "" });
         let width = counter.len() as u16 + 6;
         if text.width >= width {
             title_width = text.width.saturating_sub(width + 1);
@@ -491,7 +498,7 @@ fn collection_header(
             frame.render_widget(Paragraph::new(counter), Rect::new(left + 3, y, width - 6, 1));
             for (x, label, forward, enabled) in [
                 (left, " < ", false, current > 1),
-                (text.right() - 3, " > ", true, current < pages),
+                (text.right() - 3, " > ", true, current < pages || more),
             ] {
                 let rect = Rect::new(x, y, 3, 1);
                 let style = if enabled {
@@ -549,6 +556,7 @@ fn collection_header(
         ),
     ] {
         if action == MouseAction::OpenPageActions && details.editable_entries.is_none() { continue; }
+        if action == MouseAction::DownloadCollection && details.podcast { continue; }
         if display_width(label) > usize::from(text.right().saturating_sub(x)) { break; }
         let decorated;
         let label = if symbols().nerd_enabled() && text.width >= 64 {
@@ -662,12 +670,13 @@ mod tests {
             id: "sample".into(), title: "Song".into(), uploader: "Artist".into(),
             duration: None, album: None, artist_ref: None, additional_artists: vec![],
         }; 201];
-        for (len, offset, arrow, label) in [
-            (200, 0, None, ""), (201, 0, Some(true), "1/2"), (201, 200, Some(false), "2/2"),
+        for (len, offset, more, arrow, label) in [
+            (200, 0, false, None, ""), (201, 0, false, Some(true), "1/2"), (201, 200, false, Some(false), "2/2"),
+            (199, 0, true, None, ""), (200, 0, true, Some(true), "1/1+"),
         ] {
             let mut terminal = Terminal::new(TestBackend::new(45, 18)).unwrap();
             let mut mouse = MouseMap::default();
-            let details = Details { title: "Playlist".repeat(20), ..Default::default() };
+            let details = Details { title: "Playlist".repeat(20), more: more.then(|| "next".into()), ..Default::default() };
             terminal.draw(|frame| {
                 draw(frame, regions(frame.area(), true, true), Page {
                     title: "", art_key: "", details: Some(&details), error: None, busy: false,
@@ -678,6 +687,8 @@ mod tests {
             }).unwrap();
             let header: String = (0..45).map(|x| terminal.backend().buffer()[(x,0)].symbol()).collect();
             assert!(header.contains(label), "{header}");
+            let screen: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+            assert_eq!(screen.contains("songs loaded • more"), more);
             let buttons: Vec<_> = mouse.targets.iter().filter_map(|t| match t {
                 MouseTarget::Area(_, MouseAction::CollectionPage(forward)) => Some(*forward),
                 _ => None,

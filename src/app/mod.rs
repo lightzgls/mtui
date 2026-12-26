@@ -211,6 +211,10 @@ pub struct App {
     search_page: Option<HistoryEntry>,
     page_request: PageRequestId,
     pending_page_request: Option<(PageRequestId, PageRequestKind)>,
+    /// The next page of the list on screen, while it is on its way.
+    more_request: Option<PageRequestId>,
+    /// A row to select once it has loaded, and the row that was selected when it was asked for.
+    awaited_row: Option<(usize, usize)>,
     pub overlay: Overlay,
     /// The shared command menu. It stays separate from asynchronous overlays
     /// such as sign-in so neither can accidentally replace the other; input
@@ -387,6 +391,8 @@ impl App {
             search_page: None,
             page_request: 0,
             pending_page_request: None,
+            more_request: None,
+            awaited_row: None,
             overlay: Overlay::None,
             menu: None,
             preferences: preferences::State::default(),

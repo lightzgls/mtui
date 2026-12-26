@@ -157,7 +157,8 @@ pub enum Command {
 /// callback. So it asks, the same way the UI asks it to play.
 #[derive(Debug, Clone)]
 pub enum PlayerEvent {
-    LocalDuration { id: String, duration: Duration },
+    /// How long the track that just started really is.
+    Length { id: String, duration: Duration },
     /// The stream stopped being served and a fresh URL is needed to carry on
     /// from `from`.
     ///
@@ -669,8 +670,8 @@ fn run(
                                 }
                                 continue;
                             }
-                            if url.starts_with("local:") && let Some(duration) = total {
-                                let _ = events.send(PlayerEvent::LocalDuration { id: id.clone(), duration });
+                            if let Some(duration) = total {
+                                let _ = events.send(PlayerEvent::Length { id: id.clone(), duration });
                             }
                             track = Some(Track {
                                 url,

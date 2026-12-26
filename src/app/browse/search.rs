@@ -46,7 +46,7 @@ impl App {
     }
 
     pub(in crate::app) fn turn_collection_page(&mut self, forward: bool) {
-        if self.collection.is_none() || self.page_loading() || self.results.len() <= PAGE_SIZE {
+        if !self.has_pages() || self.page_loading() {
             return;
         }
         let page = self.selected / PAGE_SIZE;
@@ -54,7 +54,13 @@ impl App {
         if next != page && next * PAGE_SIZE < self.results.len() {
             self.selected = next * PAGE_SIZE;
             self.offset = self.selected;
+        } else if forward {
+            self.await_row(next * PAGE_SIZE);
         }
+    }
+
+    fn has_pages(&self) -> bool {
+        self.collection.as_ref().is_some_and(|list| list.has_pages(self.results.len()))
     }
 
 
@@ -110,10 +116,9 @@ impl App {
             KeyCode::Char('g') | KeyCode::Home => self.selected = 0,
             KeyCode::Char('G') | KeyCode::End => {
                 self.selected = self.result_count().saturating_sub(1);
+                self.await_row(usize::MAX);
             }
-            KeyCode::PageDown | KeyCode::PageUp
-                if self.collection.is_some() && self.results.len() > PAGE_SIZE =>
-            {
+            KeyCode::PageDown | KeyCode::PageUp if self.has_pages() => {
                 self.turn_collection_page(key.code == KeyCode::PageDown);
             }
             KeyCode::PageDown => self.move_selection(10),

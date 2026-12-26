@@ -272,6 +272,7 @@ fn artist_page() -> ArtistPage {
             artist_song(Some(Duration::from_secs(468))),
         ],
         songs_endpoint: None,
+        songs_more: None,
         songs_truncated: false,
         shelves: vec![Shelf {
             title: "Albums".to_string(),

@@ -164,7 +164,7 @@ mod tests {
             loop {
                 if let Some(ev) = player.poll_event() {
                     match ev {
-                        PlayerEvent::LocalDuration {
+                        PlayerEvent::Length {
                             id,
                             duration: total,
                         } if id == song.id => duration = Some(total),

@@ -88,6 +88,7 @@ fn preview_search_palette_and_player_links() {
         },
         kind,
         track: (kind == Filter::Songs).then(|| track.clone()),
+        live: false,
     })
     .collect();
     let keys: Vec<_> = app
@@ -286,6 +287,56 @@ fn saved_playlist_clicks_load_tracks_in_the_real_app() {
 }
 
 #[test]
+#[ignore = "reads a podcast through the workers and plays it at volume 0"]
+fn a_long_podcast_loads_as_it_is_browsed_and_shuffled_in_the_real_app() {
+    use crate::source::catalog::search;
+    let http = crate::source::http::Http::new().unwrap();
+    let items = search::fetch(&http, "lex fridman podcast", search::Filter::All, 60).unwrap();
+    let show = items.into_iter().find(|item| item.label() == "Podcast").expect("no podcast found").card;
+    let mut app = App::new(Player::spawn(0.0, None).unwrap(), SourceWorker::spawn().unwrap(), Graphics::blocks(), config::Settings::default());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    let mut mouse = crate::ui::MouseMap::default();
+    let mut run = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+        let started = Instant::now();
+        while !done(app) {
+            assert!(started.elapsed() < Duration::from_secs(20), "{what}: {} rows, {}", app.results.len(), app.status);
+            app.poll_source();
+            app.tick_playback();
+            app.tick_page();
+            terminal.draw(|frame| crate::ui::render(frame, app, &mut mouse)).unwrap();
+            std::thread::sleep(app.tick(Duration::from_millis(16)));
+        }
+        terminal.draw(|frame| crate::ui::render(frame, app, &mut mouse)).unwrap();
+        println!("{what}: {} rows after {:?}, at row {}", app.results.len(), started.elapsed(), app.selected + 1);
+        let buffer = terminal.backend().buffer();
+        for y in 3..9 {
+            let line: String = (0..110).map(|x| buffer[(x, y)].symbol()).collect();
+            println!("    {}", line.trim_end());
+        }
+    };
+    let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+    app.home_generation += 1;
+    app.home_pending = false;
+    app.activate_card(show);
+    run(&mut app, "opened", &|app| !app.page_loading() && !app.results.is_empty());
+    run(&mut app, "first page", &|app| app.results.len() >= 200 && app.more_request.is_none());
+    press(&mut app, KeyCode::PageDown);
+    run(&mut app, "Page Down", &|app| app.selected == 200);
+    press(&mut app, KeyCode::PageUp);
+    let before_end = app.results.len();
+    app.play_collection(0, true);
+    run(&mut app, "shuffled", &|app| app.now.as_ref().is_some_and(|now| now.continuation.is_none() && !now.topping_up));
+    press(&mut app, KeyCode::End);
+    run(&mut app, "End", &|app| app.collection.as_ref().unwrap().more.is_none());
+    assert_eq!(app.selected + 1, app.results.len());
+    let ids = |tracks: &[Track]| tracks.iter().map(|track| track.id.clone()).collect::<std::collections::BTreeSet<_>>();
+    let now = app.now.as_ref().unwrap();
+    assert_eq!(now.queue.len(), app.results.len());
+    assert!(ids(&now.queue) == ids(&app.results) && app.results.len() > before_end);
+    run(&mut app, "playing", &|app| app.player.snapshot().state == PlayState::Playing);
+}
+
+#[test]
 fn displayed_menu_shortcuts_select_the_matching_enabled_command() {
     let menu = Menu::new(MenuPage::Root, app_menu_items(false));
     for (code, modifiers, expected) in [
@@ -478,6 +529,7 @@ fn artist_selection_belongs_to_exactly_one_section() {
             art: None,
             top_songs: vec![ArtistSong { track, plays: None }],
             songs_endpoint: None,
+            songs_more: None,
             songs_truncated: false,
             shelves: vec![Shelf {
                 title: "Fans might also like".to_string(),
@@ -1378,6 +1430,35 @@ fn live_downloads_while_playing() {
         println!("  {} {:.1} MB, {}", entry.track.id, entry.bytes as f64 / 1e6, entry.path.file_name().unwrap().to_string_lossy());
     }
     assert_eq!(library.saved.len(), 8);
+}
+
+#[test]
+#[ignore = "downloads the shortest new episode of a podcast into MTUI_MUSIC_DIR"]
+fn live_episode_is_saved() {
+    use crate::source::catalog::{collection, search};
+    assert!(std::env::var_os("MTUI_MUSIC_DIR").is_some());
+    let http = crate::source::http::Http::new().unwrap();
+    let items = search::fetch(&http, "the daily podcast new york times", search::Filter::All, 60).unwrap();
+    let show = items.iter().find(|item| item.label() == "Podcast").expect("no podcast found");
+    let Target::Open { endpoint } = &show.card.target else { panic!("a podcast opens a page") };
+    let page = collection::fetch(&http, endpoint, &show.card.title, 1).unwrap();
+    let episode = page.tracks.into_iter().min_by_key(|track| track.duration.unwrap_or(Duration::MAX)).unwrap();
+    println!("{} | {} | {}", episode.title, episode.uploader, episode.duration_str());
+    let mut app = App::new(Player::spawn(0.0, None).unwrap(), SourceWorker::spawn().unwrap(), Graphics::blocks(), config::Settings::default());
+    app.download(episode.clone());
+    app.start_download(Format::M4a);
+    let started = Instant::now();
+    while app.download_stoppable() && started.elapsed() < Duration::from_secs(80) {
+        app.poll_source();
+        app.poll_downloads();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let snap = app.download_snapshot();
+    println!("{} saved and {} failed in {:?}: {}", snap.done, snap.failed, started.elapsed(), app.status);
+    let library = crate::source::local::scan().unwrap();
+    let saved = library.saved.get(&episode.id).expect("the episode was not saved");
+    println!("  {:.1} MB, {}", saved.bytes as f64 / 1e6, saved.path.file_name().unwrap().to_string_lossy());
+    assert_eq!(saved.track.uploader, episode.uploader);
 }
 
 // Makes one request with the account that is signed in on this computer. Uses

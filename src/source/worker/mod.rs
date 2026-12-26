@@ -129,6 +129,14 @@ pub enum Request {
         request_id: PageRequestId,
         endpoint: BrowseEndpoint,
         title: String,
+        /// How many rows to load before answering: a reload keeps its place.
+        rows: usize,
+    },
+    /// The next page of the list on screen.
+    MoreTracks {
+        request_id: PageRequestId,
+        token: String,
+        title: String,
     },
     /// Opens the mixed Music page for one artist.
     OpenArtist {
@@ -159,6 +167,13 @@ pub enum Request {
     MoreQueue {
         epoch: u64,
         token: String,
+    },
+    /// The next page of a playing playlist, album or podcast, answered with
+    /// [`Response::MoreQueue`] as well.
+    MoreList {
+        epoch: u64,
+        token: String,
+        title: String,
     },
     /// A fresh station for a queue that has run out of pages, built from the
     /// play journal rather than from anything YouTube handed back.
@@ -235,6 +250,11 @@ pub enum Response {
         endpoint: BrowseEndpoint,
         title: String,
         page: Box<Result<crate::source::catalog::collection::Page, String>>,
+    },
+    MoreTracks {
+        request_id: PageRequestId,
+        token: String,
+        more: Result<crate::source::catalog::collection::More, String>,
     },
     Artist {
         request_id: PageRequestId,
@@ -504,6 +524,7 @@ impl SourceWorker {
             }
             Request::Watch { .. }
             | Request::MoreQueue { .. }
+            | Request::MoreList { .. }
             | Request::SeedQueue { .. }
             | Request::Lyrics { .. }
             | Request::Related { .. }
@@ -524,6 +545,7 @@ impl SourceWorker {
             Request::ListeningHistory { .. }
             | Request::Library { .. }
             | Request::OpenBrowse { .. }
+            | Request::MoreTracks { .. }
             | Request::Search { .. }
             | Request::ArtistSongs { .. }
             | Request::OpenArtist { .. } => self
@@ -583,6 +605,8 @@ fn name(req: &Request) -> &'static str {
         Request::RetryReports => "RetryReports",
         Request::ClearReports => "ClearReports",
         Request::OpenBrowse { .. } => "OpenBrowse",
+        Request::MoreTracks { .. } => "MoreTracks",
+        Request::MoreList { .. } => "MoreList",
         Request::ListeningHistory { .. } => "ListeningHistory",
         Request::OpenArtist { .. } => "OpenArtist",
         Request::ArtistSongs { .. } => "ArtistSongs",
@@ -926,12 +950,18 @@ fn run_metadata(rx: Arc<Inbox>, tx: Sender<Response>, account_generation: Arc<At
                 request_id,
                 endpoint,
                 title,
+                rows,
             } => Some(Response::Browsed {
                 request_id,
-                page: Box::new(crate::source::catalog::collection::fetch(&http, &endpoint, &title)
+                page: Box::new(crate::source::catalog::collection::fetch(&http, &endpoint, &title, rows)
                     .map_err(|error| format!("{error:#}"))),
                 endpoint,
                 title,
+            }),
+            Request::MoreTracks { request_id, token, title } => Some(Response::MoreTracks {
+                request_id,
+                more: crate::source::catalog::collection::more(&http, &token, &title).map_err(|error| format!("{error:#}")),
+                token,
             }),
             Request::OpenArtist { request_id, artist } => Some(Response::Artist {
                 request_id,
@@ -941,7 +971,7 @@ fn run_metadata(rx: Arc<Inbox>, tx: Sender<Response>, account_generation: Arc<At
             Request::ArtistSongs { request_id, artist, endpoint } => Some(Response::ArtistSongs {
                 request_id,
                 browse_id: artist.endpoint.browse_id,
-                page: Box::new(crate::source::catalog::collection::fetch(&http, &endpoint, &format!("{} · Top songs", artist.name))
+                page: Box::new(crate::source::catalog::collection::fetch(&http, &endpoint, &format!("{} · Top songs", artist.name), 1)
                     .map_err(|error| format!("{error:#}"))),
             }),
             Request::Shutdown => break,
@@ -983,6 +1013,16 @@ fn run_pages(rx: Arc<Inbox>, tx: Sender<Response>) {
             },
             Request::MoreQueue { epoch, token } => Response::MoreQueue {
                 page: watch::continue_queue(&http, &token).map_err(|e| format!("{e:#}")),
+                epoch,
+            },
+            Request::MoreList { epoch, token, title } => Response::MoreQueue {
+                page: crate::source::catalog::collection::more(&http, &token, &title)
+                    .map(|more| watch::QueuePage {
+                        tracks: more.tracks.into_iter().map(|(track, _)| track).collect(),
+                        continuation: more.next,
+                        title: None,
+                    })
+                    .map_err(|e| format!("{e:#}")),
                 epoch,
             },
             Request::SeedQueue { epoch, rotation } => Response::MoreQueue {

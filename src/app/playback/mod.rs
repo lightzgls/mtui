@@ -60,6 +60,9 @@ const ENDING: Duration = Duration::from_secs(2);
 /// asking again on every track would be a request per song for nothing.
 pub(super) const MAX_TOPUP_FAILURES: u8 = 3;
 
+/// Songs a shuffled list holds before it stops fetching the rest at once.
+const MAX_MIXED: usize = 5000;
+
 pub(super) fn duration_at_pointer(total: Duration, position: u16) -> Duration {
     total.mul_f64(pointer_fraction(position))
 }
@@ -77,6 +80,11 @@ pub(super) fn mute_transition(muted: bool, current: f32, remembered: f32) -> (f3
     } else {
         (0.0, if current > 0.0 { current } else { remembered })
     }
+}
+
+/// Podcast pages state whole minutes, which would put the end out of reach.
+fn rounded_down(stated: Duration, exact: Duration) -> bool {
+    stated.as_secs().is_multiple_of(60) && exact > stated && exact - stated < Duration::from_secs(60)
 }
 
 const AGE_RESTRICTED: &str = "this song is age-restricted and could not be played";
@@ -151,6 +159,7 @@ impl App {
     /// tick to notice would be most of the latency it has left.
     pub fn awaiting(&self) -> bool {
         self.page_loading() || self.playback.is_loading() || (self.view == View::Library && self.library.loading())
+            || self.more_request.is_some()
             || (self.view == View::Artist && self.artist.as_ref().is_some_and(|artist| artist.songs_request.is_some()))
     }
 
@@ -173,8 +182,10 @@ impl App {
     pub(super) fn poll_player(&mut self) {
         while let Some(event) = self.player.poll_event() {
             match event {
-                PlayerEvent::LocalDuration { id, duration } => {
-                    if let Some(now) = self.now.as_mut().filter(|now| now.video_id == id) {
+                PlayerEvent::Length { id, duration } => {
+                    if let Some(now) = self.now.as_mut().filter(|now| now.video_id == id)
+                        && (id.starts_with("local:") || now.duration.is_some_and(|stated| rounded_down(stated, duration)))
+                    {
                         now.duration = Some(duration);
                         if let Some(track) = now.queue.iter_mut().find(|t| t.id == id) {
                             track.duration = Some(duration);
@@ -370,11 +381,14 @@ impl App {
         // `advance` declines to move for the same reason. This covers the
         // empty queue before the first watch response too, which must not be
         // seeded from the journal on top of the station already on its way.
-        if now.playing.is_none() || now.repeat == RepeatMode::All || now.finite_queue {
+        // A list only goes on into its own next page, and repeats once whole.
+        let ends = if now.finite_queue { now.continuation.is_none() } else { now.repeat == RepeatMode::All };
+        if now.playing.is_none() || ends {
             return;
         }
         // Still deep enough, already asking, or given up asking.
-        if now.remaining() >= QUEUE_LOW
+        let mixing = now.mix_rest && now.queue.len() < MAX_MIXED;
+        if (now.remaining() >= QUEUE_LOW && !mixing)
             || now.topping_up
             || now.topup_failures >= MAX_TOPUP_FAILURES
         {
@@ -383,6 +397,7 @@ impl App {
 
         let epoch = now.queue_epoch;
         let request = match now.continuation.clone() {
+            Some(token) if now.finite_queue => Request::MoreList { epoch, token, title: now.queue_title.clone() },
             Some(token) => Request::MoreQueue { epoch, token },
             None => {
                 // Stepped after being read, so the first fallback of a session
@@ -442,7 +457,12 @@ impl App {
             }
         };
 
-        if now.take_page(page) == 0 {
+        if now.finite_queue {
+            let waiting = now.remaining() == 0;
+            now.extend_list(page);
+            self.top_up_queue();
+            if !waiting { return; }
+        } else if now.take_page(page) == 0 {
             return;
         }
 
@@ -543,6 +563,7 @@ impl App {
             // arrives two tracks later still belongs here.
             page.queue_epoch = old.queue_epoch;
             page.continuation = old.continuation;
+            page.mix_rest = old.mix_rest;
             page.topping_up = old.topping_up;
             page.topup_failures = old.topup_failures;
             page.dropped = old.dropped;
@@ -711,6 +732,7 @@ impl App {
     /// watch response, which is a round trip behind the play. Opening either
     /// tab in that window would otherwise leave it idle forever.
     pub fn tick_page(&mut self) {
+        self.tick_lists();
         let waiting = self.now.as_ref().is_some_and(|now|
             ((now.tab == Tab::Lyrics || self.view == View::Playing) && now.lyrics.is_idle() && now.watched)
                 || ((now.tab == Tab::Related || (self.view == View::Playing && now.tab == Tab::Lyrics && now.detail_tab == Tab::Related))
@@ -881,6 +903,10 @@ impl App {
 
 
     pub(super) fn shuffle_upcoming_queue(&mut self) {
+        if let Some(now) = self.now.as_mut().filter(|now| now.finite_queue) {
+            now.mix_rest = true;
+            self.top_up_queue();
+        }
         let shuffled = self.now.as_mut().map_or(0, NowPlaying::shuffle_upcoming);
         if shuffled == 0 {
             return;
@@ -893,7 +919,9 @@ impl App {
         let Some(repeat) = self.now.as_ref().map(|now| now.repeat.next()) else {
             return;
         };
-        if repeat == RepeatMode::All {
+        // A list goes on loading, to be repeated whole.
+        let freeze = repeat == RepeatMode::All && self.now.as_ref().is_some_and(|now| !now.finite_queue);
+        if freeze {
             // Freeze this bounded window. A continuation already on its way is
             // invalidated by the new epoch; its token remains available if
             // repeat is later switched off.
@@ -901,7 +929,7 @@ impl App {
         }
         if let Some(now) = self.now.as_mut() {
             now.repeat = repeat;
-            if repeat == RepeatMode::All {
+            if freeze {
                 now.queue_epoch = self.queue_epoch;
                 now.topping_up = false;
             } else if now.topup_failures >= MAX_TOPUP_FAILURES {
@@ -909,9 +937,7 @@ impl App {
             }
         }
         self.status = format!("repeat {}", repeat.label());
-        if repeat != RepeatMode::All {
-            self.top_up_queue();
-        }
+        self.top_up_queue();
     }
 
 
@@ -1195,11 +1221,17 @@ impl App {
     pub(super) fn reload_collection(&mut self) {
         if self.page_loading() { return; }
         let Some(endpoint) = self.browsing_endpoint.clone() else { return; };
+        // Only the next page is missing, and it is asked for by itself.
+        if let Some(list) = self.collection.as_mut().filter(|list| list.truncated && list.more.is_some()) {
+            list.truncated = false;
+            self.status.clear();
+            return;
+        }
         let title = self.browsing.clone().unwrap_or_default();
         self.collection_error = None;
-        self.status = "Loading songs…".into();
+        self.status = format!("Loading {}…", self.collection.as_ref().map_or("songs", |details| details.noun()));
         let request_id = self.begin_page_request(PageRequestKind::Browse);
-        if self.source.send(Request::OpenBrowse { request_id, endpoint, title }).is_err() {
+        if self.source.send(Request::OpenBrowse { request_id, endpoint, title, rows: self.selected + 1 }).is_err() {
             self.cancel_page_request();
             self.collection_error = Some("source worker is not running".to_owned());
         }
@@ -1220,13 +1252,15 @@ impl App {
             now.queue = tracks;
             now.finite_queue = true;
             now.queue_epoch = self.queue_epoch;
-            now.continuation = None;
+            now.continuation = self.collection.as_ref().and_then(|list| list.more.clone());
+            now.mix_rest = shuffle;
             now.topping_up = false;
             now.topup_failures = 0;
             now.dropped.clear();
             now.playing = Some(position);
             now.cursor[Tab::UpNext.index()] = position;
         }
+        self.top_up_queue();
     }
 
 

@@ -456,7 +456,7 @@ pub fn is_personalised(shelves: &[Shelf]) -> bool {
 /// their dedicated mixed-content parser instead.
 #[cfg(test)]
 pub fn tracks_endpoint(http: &Http, endpoint: &BrowseEndpoint) -> Result<Vec<Track>> {
-    Ok(crate::source::catalog::collection::fetch(http, endpoint, "Collection")?.tracks)
+    Ok(crate::source::catalog::collection::fetch(http, endpoint, "Collection", usize::MAX)?.tracks)
 }
 
 /// One `browse` call against YouTube Music's internal API.
@@ -1114,7 +1114,37 @@ pub(in crate::source) fn parse_card(item: &Value) -> Option<Card> {
         });
     }
 
+    let row = &item["musicMultiRowListItemRenderer"];
+    if row.is_object() {
+        let title = row.pointer("/title/runs").and_then(runs_text)?;
+        let details = row.pointer("/subtitle/runs").and_then(runs_text).unwrap_or_default();
+        // The date first, as in the rows of a search.
+        let (views, dates): (Vec<_>, Vec<_>) = details.split('•').map(str::trim)
+            .filter(|field| !field.is_empty()).partition(|field| is_play_count(field));
+        return Some(Card {
+            target: target(&row["onTap"], &title, false)?,
+            title,
+            subtitle: [vec!["Episode"], dates, views].concat().join(" • "),
+            duration: row.pointer("/playbackProgress/musicPlaybackProgressRenderer/durationText/runs")
+                .and_then(runs_text).and_then(|text| spoken_duration(&text)),
+            art: art_url(row.pointer("/thumbnail")),
+            artist_ref: None,
+            additional_artists: Vec::new(),
+        });
+    }
+
     None
+}
+
+/// Reads "2 hr 33 min", which is how the length of an episode is written.
+fn spoken_duration(text: &str) -> Option<Duration> {
+    let mut words = text.split(|c: char| c == '•' || c.is_whitespace()).filter(|word| !word.is_empty());
+    let mut seconds = 0;
+    while let Some(count) = words.next() {
+        let unit = match words.next()? { "hr" => 3600, "min" => 60, "sec" => 1, _ => return None };
+        seconds += u64::from(count.parse::<u32>().ok()?) * unit;
+    }
+    (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
 /// The artwork URL to fetch out of a thumbnail renderer, taking the smallest
@@ -1162,6 +1192,10 @@ fn target(endpoint: &Value, label: &str, artist_hint: bool) -> Option<Target> {
         });
     }
     let route = browse_route(endpoint)?;
+    // The page about an episode only holds its description.
+    if let Some(id) = route.browse_id.strip_prefix("MPED") {
+        return Some(Target::Play { video_id: id.to_string() });
+    }
     if is_artist_endpoint(endpoint) || artist_hint || route.browse_id.starts_with("UC") || route.browse_id.starts_with("MPLA") {
         return Some(Target::Artist {
             artist: ArtistRef {
@@ -1328,8 +1362,9 @@ pub(in crate::source) fn runs_text(runs: &Value) -> Option<String> {
 
 /// Type markers YouTube prefixes a subtitle with. Not artists, so not part of
 /// what is playing.
-const TYPES: [&str; 10] = [
+const TYPES: [&str; 12] = [
     "Song", "Video", "Album", "Single", "EP", "Playlist", "Chart", "Artist", "Podcast", "Episode",
+    "Audiobook", "Profile",
 ];
 
 /// The performer named in a card's subtitle, if one is.
@@ -1339,7 +1374,9 @@ const TYPES: [&str; 10] = [
 /// artist, and leaves nothing at all for a subtitle that never named one --
 /// which is the honest answer for a playlist described by its view count.
 fn artist(subtitle: &str) -> Option<&str> {
-    subtitle.split('•').map(str::trim).find(|field| {
+    // "Episode • 5d ago • Lex Fridman Podcast": the date comes before the name.
+    let dated = subtitle.split('•').next().is_some_and(|field| field.trim() == "Episode");
+    subtitle.split('•').map(str::trim).skip(if dated { 2 } else { 0 }).find(|field| {
         !field.is_empty()
             && !TYPES.contains(field)
             && !field.ends_with(" views")
@@ -1917,6 +1954,43 @@ mod tests {
             }];
             assert!(is_personalised(&shelves), "{title} was not recognised");
         }
+    }
+
+    #[test]
+    fn episodes_play_and_name_their_show() {
+        let about = serde_json::json!({"browseEndpoint": {"browseId": "MPEDGhu6Od2nCuA"}});
+        let column = |runs: Value| serde_json::json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}});
+        let columns = serde_json::json!([
+            column(serde_json::json!([{"text": "Claude Code", "navigationEndpoint": about}])),
+            column(serde_json::json!([{"text": "Episode"}, {"text": " • "}, {"text": "5d ago"}, {"text": " • "}, {"text": "Lex Fridman Podcast"}])),
+        ]);
+        for row in [
+            serde_json::json!({"playlistItemData": {"videoId": "Ghu6Od2nCuA"}, "flexColumns": columns}),
+            serde_json::json!({"navigationEndpoint": about, "flexColumns": columns}),
+        ] {
+            let track = parse_card(&serde_json::json!({"musicResponsiveListItemRenderer": row})).unwrap().track().unwrap();
+            assert_eq!((track.id.as_str(), track.uploader.as_str()), ("Ghu6Od2nCuA", "Lex Fridman Podcast"));
+        }
+
+        // An artist's or profile's page has a shelf of its own for them.
+        let shelves = parse_shelves(&serde_json::json!({"musicCarouselShelfRenderer": {
+            "header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"runs": [{"text": "Latest episodes"}]}}},
+            "contents": [{"musicMultiRowListItemRenderer": {
+                "title": {"runs": [{"text": "Claude Code", "navigationEndpoint": about}]},
+                "subtitle": {"runs": [{"text": "1.3M views"}, {"text": " • "}, {"text": "5d ago"}]},
+                "onTap": {"watchEndpoint": {"videoId": "Ghu6Od2nCuA"}},
+                "playbackProgress": {"musicPlaybackProgressRenderer": {"durationText": {"runs": [{"text": " • "}, {"text": "2 hr 33 min"}]}}}
+            }}]
+        }}));
+        let card = &shelves[0].cards[0];
+        assert_eq!(card.subtitle, "Episode • 5d ago • 1.3M views");
+        let track = card.track().unwrap();
+        assert_eq!((track.id.as_str(), track.uploader.as_str()), ("Ghu6Od2nCuA", UNKNOWN_ARTIST));
+        assert_eq!(track.duration, Some(Duration::from_secs(9180)));
+
+        let read = |text| spoken_duration(text).map(|length| length.as_secs());
+        assert_eq!([" • 1 hr", "45 min", "3 min 20 sec"].map(read), [Some(3600), Some(2700), Some(200)]);
+        assert_eq!(["", "Played", "5 days", "min 5", "7"].map(read), [None; 5]);
     }
 
     #[test]

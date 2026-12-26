@@ -589,7 +589,7 @@ mod tests {
                 && let Target::Open { endpoint } = &item.card.target
             {
                 let saved =
-                    crate::source::catalog::collection::fetch(&http, endpoint, &item.card.title)
+                    crate::source::catalog::collection::fetch(&http, endpoint, &item.card.title, 1)
                         .unwrap();
                 assert!(!saved.tracks.is_empty());
                 println!("  saved artist page: {} songs", saved.tracks.len());

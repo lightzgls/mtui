@@ -17,6 +17,8 @@ use crate::ui::text::{display_width, focused_text, truncate};
 
 use super::browse;
 
+const LIVE: &str = "LIVE";
+
 pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut MouseMap) {
     let area = shell::inset(area);
     let [header, filters, list] = Layout::vertical([
@@ -150,11 +152,13 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
             row.width.saturating_sub(start),
             height.min(2),
         );
-        let prefix = format!("{} · ", item.kind.label().trim_end_matches('s'));
+        let kind = item.label();
+        let prefix = if item.live { format!("{LIVE} · {kind} · ") } else { format!("{kind} · ") };
         let detail = item.card.detail();
         let detail = item.track.as_ref().filter(|track| !track.additional_artists.is_empty())
             .map_or(detail.as_str(), |track| track.uploader.as_str());
         let metadata = truncate(&format!("{prefix}{detail}"), usize::from(text.width));
+        let (live, rest) = metadata.split_at(if item.live && metadata.starts_with(LIVE) { LIVE.len() } else { 0 });
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(Span::styled(
@@ -165,10 +169,10 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
                         Modifier::empty()
                     }),
                 )),
-                Line::from(Span::styled(
-                    metadata.clone(),
-                    Style::default().fg(Color::Gray),
-                )),
+                Line::from(vec![
+                    Span::styled(live, Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(rest, Style::default().fg(Color::Gray)),
+                ]),
             ]),
             text,
         );

@@ -21,7 +21,9 @@ impl App {
             *play_after |= play;
             return;
         }
-        let Some(page) = view.content() else { return; };
+        let Panel::Ready(page) = &mut view.page else { return; };
+        // Loading more of the list is what is retried, which happens by itself.
+        if std::mem::take(&mut page.songs_truncated) && !play { return; }
         let endpoint = page.songs_endpoint.clone();
         if let Some(endpoint) = endpoint {
             let artist = view.requested.clone();
@@ -29,7 +31,7 @@ impl App {
             let request_id = self.page_request;
             view.songs_request = Some((request_id, play));
             view.songs_error = None;
-            self.status = format!("Loading all top songs by {}…", artist.name);
+            self.status = format!("Loading top songs by {}…", artist.name);
             if self.source.send(Request::ArtistSongs { request_id, artist, endpoint }).is_err() {
                 view.songs_request = None;
                 view.songs_error = Some("Music service is unavailable. Try again.".into());
@@ -62,30 +64,18 @@ impl App {
             }
             Ok(listing) => {
                 let Panel::Ready(page) = &mut view.page else { return; };
-                let mut seen = HashSet::new();
-                let songs: Vec<_> = listing.tracks.into_iter().filter(|track| seen.insert(track.id.clone()))
-                    .map(|mut track| {
-                        let preview = page.top_songs.iter().find(|song| song.track.id == track.id);
-                        if track.album.is_none() { track.album = preview.and_then(|song| song.track.album.clone()); }
-                        if track.uploader.is_empty() || track.uploader == UNKNOWN_ARTIST {
-                            track.uploader = page.artist.name.clone();
-                        }
-                        if track.artist_ref.is_none() { track.artist_ref = Some(page.artist.clone()); }
-                        ArtistSong { track, plays: preview.and_then(|song| song.plays.clone()) }
-                    }).collect();
+                let songs = new_songs(page, listing.tracks.into_iter(), false);
                 if songs.is_empty() {
                     view.songs_error = Some("The song list was empty. Try again.".into());
                     self.status = "No additional songs loaded. Your artist preview is still available.".into();
                     return;
                 }
                 page.top_songs = songs;
-                if !listing.details.truncated { page.songs_endpoint = None; }
-                page.songs_truncated = listing.details.truncated;
+                page.songs_endpoint = None;
+                page.songs_more = listing.details.more;
                 view.songs_expanded = true;
                 view.songs_error = None;
-                self.status = if page.songs_truncated {
-                    "The provider's top-song list is incomplete.".into()
-                } else { String::new() };
+                self.status.clear();
                 if play { self.play_artist_songs(); }
             }
         }
@@ -96,7 +86,7 @@ impl App {
         let tracks: Vec<_> = page.top_songs.iter().map(|song| song.track.clone()).collect();
         let Some(first) = tracks.first().cloned() else { return; };
         let title = format!("{} · Top songs", page.artist.name);
-        let truncated = page.songs_truncated;
+        let more = page.songs_more.clone();
         self.play_track(first, false);
         self.queue_epoch = self.queue_epoch.wrapping_add(1);
         if let Some(now) = self.now.as_mut() {
@@ -104,14 +94,30 @@ impl App {
             now.queue_title = title.clone();
             now.queue_epoch = self.queue_epoch;
             now.finite_queue = true;
-            now.continuation = None;
+            now.continuation = more;
             now.topping_up = false;
             now.playing = Some(0);
             now.open(Tab::UpNext);
             now.cursor[Tab::UpNext.index()] = 0;
         }
-        self.status = if truncated { "The loaded top-song list is incomplete.".into() } else { String::new() };
+        self.status.clear();
+        self.top_up_queue();
     }
+}
+
+/// The songs of a full listing, completed with what the artist's page says of
+/// them. `after` leaves out the songs already listed.
+pub(super) fn new_songs(page: &ArtistPage, tracks: impl Iterator<Item = Track>, after: bool) -> Vec<ArtistSong> {
+    let mut seen: HashSet<_> = page.top_songs.iter().filter(|_| after).map(|song| song.track.id.clone()).collect();
+    tracks.filter(|track| seen.insert(track.id.clone())).map(|mut track| {
+        let preview = page.top_songs.iter().find(|song| song.track.id == track.id);
+        if track.album.is_none() { track.album = preview.and_then(|song| song.track.album.clone()); }
+        if track.uploader.is_empty() || track.uploader == UNKNOWN_ARTIST {
+            track.uploader = page.artist.name.clone();
+        }
+        if track.artist_ref.is_none() { track.artist_ref = Some(page.artist.clone()); }
+        ArtistSong { track, plays: preview.and_then(|song| song.plays.clone()) }
+    }).collect()
 }
 
 /// One artist page and its independent cursor state.

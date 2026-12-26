@@ -502,14 +502,15 @@ impl App {
         if self.view != View::Tracks || self.page_loading() || self.results.is_empty() {
             return;
         }
-        let Some(details) = &self.collection else {
+        // All episodes of a podcast would easily fill a disk.
+        let Some(details) = self.collection.as_ref().filter(|details| !details.podcast) else {
             return;
         };
         if self.downloads.expanding.is_some() {
             self.status = "Reading a playlist…".into();
             return;
         }
-        if details.truncated && self.browsing_endpoint.is_none() {
+        if details.more.is_some() && self.browsing_endpoint.is_none() {
             self.status = "Cannot load the entire playlist".into();
             return;
         }
@@ -517,7 +518,7 @@ impl App {
         self.downloads.collection = Some(CollectionChoice {
             title: details.title.clone(),
             tracks: self.results.clone(),
-            more: if details.truncated {
+            more: if details.more.is_some() {
                 self.browsing_endpoint.clone()
             } else {
                 None
@@ -1308,6 +1309,11 @@ mod tests {
                 track: first,
             },
         );
+        // While songs are still to come, the whole list is read before it is saved.
+        app.collection.as_mut().unwrap().more = Some("next".into());
+        app.download_collection();
+        assert!(app.downloads.collection.as_ref().unwrap().more.is_some());
+        app.collection.as_mut().unwrap().more = None;
         app.download_collection();
         app.start_download(Format::Mp3);
         assert_eq!(app.downloads.jobs.len(), 200);

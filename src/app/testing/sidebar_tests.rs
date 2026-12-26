@@ -366,7 +366,7 @@ fn preview_sidebar_layout() {
         card: card.clone(), track: Some(track.clone()), available: true,
     }).collect();
     app.search_items = cards.iter().zip(&tracks).map(|(card, track)| search::Item {
-        card: card.clone(), track: Some(track.clone()), kind: search::Filter::Songs,
+        card: card.clone(), track: Some(track.clone()), kind: search::Filter::Songs, live: false,
     }).collect();
     app.query = "evening mix".into();
     app.results = tracks.clone();

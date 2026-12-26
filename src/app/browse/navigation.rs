@@ -346,6 +346,8 @@ impl App {
     pub(in crate::app) fn begin_page_request(&mut self, kind: PageRequestKind) -> PageRequestId {
         self.page_request = self.page_request.wrapping_add(1).max(1);
         self.pending_page_request = Some((self.page_request, kind));
+        self.more_request = None;
+        self.awaited_row = None;
         self.page_request
     }
 
@@ -358,6 +360,8 @@ impl App {
     pub(in crate::app) fn cancel_page_request(&mut self) {
         self.library.suspend();
         self.pending_page_request = None;
+        self.more_request = None;
+        self.awaited_row = None;
     }
 
 
@@ -405,16 +409,20 @@ impl App {
         self.offset = 0;
         self.browsing = Some(title.clone());
         self.browsing_endpoint = Some(endpoint.clone());
-        self.collection = Some(crate::source::catalog::collection::Details { title: title.clone(), ..Default::default() });
+        let details = crate::source::catalog::collection::Details {
+            title: title.clone(), podcast: endpoint.browse_id.starts_with("MPSP"), ..Default::default()
+        };
+        self.status = format!("Loading {}…", details.noun());
+        self.collection = Some(details);
         self.collection_error = None;
         self.view = View::Tracks;
         self.mode = Mode::Browse;
-        self.status = "Loading songs…".into();
         let request_id = self.begin_page_request(PageRequestKind::Browse);
         let request = Request::OpenBrowse {
             request_id,
             endpoint,
             title,
+            rows: 1,
         };
         if self.source.send(request).is_err() {
             self.cancel_page_request();

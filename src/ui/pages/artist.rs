@@ -114,7 +114,7 @@ pub(in crate::ui) fn render_artist(frame: &mut Frame, app: &mut App, area: Rect,
                     view.song = view.song.min(page.top_songs.len().saturating_sub(1));
                     render_artist_songs(
                         frame,
-                        &page.top_songs,
+                        page,
                         layout.area,
                         view.section == layout.section,
                         view.song,
@@ -377,7 +377,7 @@ pub(in crate::ui) fn artist_shelf_cursor(
 
 pub(in crate::ui) fn render_artist_songs(
     frame: &mut Frame,
-    songs: &[ArtistSong],
+    page: &ArtistPage,
     area: Rect,
     focused: bool,
     selected: usize,
@@ -385,6 +385,7 @@ pub(in crate::ui) fn render_artist_songs(
     accent: Color,
 ) {
     let [heading, _, body] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    let songs = &page.top_songs;
     let list = artist_song_list(area);
     let viewport = usize::from(list.height);
     if focused && viewport > 0 {
@@ -407,7 +408,7 @@ pub(in crate::ui) fn render_artist_songs(
             Span::styled("▌ ", Style::default().fg(marker)),
             Span::styled("Top songs", title),
             Span::styled(
-                format!("  {} songs", songs.len()),
+                format!("  {}{} songs", songs.len(), if page.songs_more.is_some() { "+" } else { "" }),
                 Style::default().fg(Color::DarkGray),
             ),
         ])),

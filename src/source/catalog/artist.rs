@@ -26,6 +26,9 @@ pub struct ArtistPage {
     pub top_songs: Vec<ArtistSong>,
     /// The provider's full song listing, rather than the short artist preview.
     pub songs_endpoint: Option<BrowseEndpoint>,
+    /// Buys the next page of that listing, once its first one is here.
+    pub songs_more: Option<String>,
+    /// That page could not be loaded.
     pub songs_truncated: bool,
     pub shelves: Vec<Shelf>,
 }
@@ -82,6 +85,7 @@ fn parse(json: &Value, mut artist: ArtistRef) -> Result<ArtistPage> {
                 .or_else(|| shelf.pointer("/title/runs")?.as_array()?.iter()
                     .find_map(|run| home::browse_route(&run["navigationEndpoint"])))
         }),
+        songs_more: None,
         songs_truncated: false,
         shelves,
     })

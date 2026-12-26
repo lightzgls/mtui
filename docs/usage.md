@@ -24,9 +24,9 @@ by macOS.
 
 ### Installation
 
-> **Note:** this guide describes MTUI v0.13.0, a pre-release. The links and
+> **Note:** this guide describes MTUI v0.13.1, a pre-release. The links and
 > commands below install the latest full release, v0.11.11, which does not have
-> everything described here. To install v0.13.0, follow the
+> everything described here. To install v0.13.1, follow the
 > [README](../README.md#install).
 
 **Windows** — download and run `MTUI-<version>-Setup-x64.exe` from the
@@ -89,7 +89,7 @@ less install.sh
 bash install.sh
 ```
 
-Options: `bash install.sh --version 0.13.0` installs exactly that version, which
+Options: `bash install.sh --version 0.13.1` installs exactly that version, which
 is also how to get a pre-release;
 `--yes` accepts package-manager confirmations, including Arch system updates;
 `--skip-deps` only works when
@@ -149,7 +149,7 @@ mtui
 APT installs any missing runtime libraries, including WebKitGTK for sign-in.
 The package also adds a terminal launcher to your desktop's application menu.
 Upgrade by installing the newer `.deb` the same way, then restart MTUI.
-The v0.13.0 package has Debian version `0.13.0-1`, which upgrades earlier
+The v0.13.1 package has Debian version `0.13.1-1`, which upgrades earlier
 MTUI packages.
 Run `mtui-uninstall` to remove the package and all local MTUI data. Using
 `sudo apt remove mtui` alone removes the package while leaving user data.
@@ -352,11 +352,13 @@ artist's full Top songs listing when YouTube supplies its route, and expands
 the section; **Show less** collapses it again. **Play all** (`a`) loads that same
 listing and plays it in provider order, including songs beyond the preview.
 This queue ends after its last song. Back restores the artist and loaded list.
-MTUI follows the provider's continuation pages when opening a collection.
-An album or playlist with up to 200 playable songs stays on one page. Longer
-lists show 200 songs per page. Use the arrows beside the title or Page Up
-and Page Down to switch pages. Play, Shuffle and Download address the whole
-collection. If loading is interrupted, press `r` to retry the incomplete list. A failed expansion
+Long albums, playlists, podcasts, and artist song lists open with their first
+songs and load more as you scroll. Lists show 200 songs per page. Use the arrows
+beside the title or Page Up and Page Down to switch pages; `1/2+` means there are
+more to load. End goes to the last song, loading the rest on the way. Play,
+Shuffle and Download still cover the whole list: a playing list fetches its next
+songs by itself, and Shuffle starts at once and mixes in the rest as it arrives.
+If loading is interrupted, press `r` to continue. A failed expansion
 keeps the original preview and offers **Retry more**.
 Related uses cover thumbnails with
 titles and details underneath its section headings. Right-click selects the item
@@ -375,7 +377,13 @@ Click the current song's cover artwork to pause or resume playback.
 
 Live streams play like songs and show **LIVE** and how long you have listened
 instead of a progress bar. They start about 30 seconds behind the broadcast and
-have no position to skip to. They cannot be saved for Offline.
+have no position to skip to. They cannot be saved for Offline. Search marks them
+**LIVE**; to find more of them, press `6` for **Videos**.
+
+Search under **All** also finds podcasts, their episodes, audiobooks, and
+profiles, and names each kind. Open a podcast to list its episodes and play one
+like a song. Episodes can be saved one at a time.
+Podcasts saved in your YouTube Music library are not shown.
 
 Enable **Settings → Playback → Precision volume** to adjust volume by 1% per
 wheel step over the current song's cover art. Scroll up to increase and down

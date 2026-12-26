@@ -260,7 +260,7 @@ fn artist_preview(app: &mut App) {
     view.set_page(Ok(ArtistPage {
         artist, audience: None, description: None, art: None,
         top_songs: (0..5).map(|i| ArtistSong { track: track(i), plays: None }).collect(),
-        songs_endpoint: Some(BrowseEndpoint::new("VLsongs")), songs_truncated: false,
+        songs_endpoint: Some(BrowseEndpoint::new("VLsongs")), songs_more: None, songs_truncated: false,
         shelves: Vec::new(),
     }));
     app.artist = Some(view);
@@ -1012,6 +1012,287 @@ fn song_clicks_select_then_double_click_enter_or_context_menu_works_across_pages
     }
 }
 
+fn more(range: std::ops::Range<usize>, next: Option<&str>) -> crate::source::catalog::collection::More {
+    crate::source::catalog::collection::More { tracks: range.map(|i| (track(i), Some(format!("entry-{i}")))).collect(), next: next.map(str::to_owned) }
+}
+
+/// Opens a playlist whose first page holds `rows` songs, with more to come.
+fn open_long_playlist(app: &mut App, rows: usize) {
+    let endpoint = BrowseEndpoint::new("VLlong");
+    app.open_browse(endpoint.clone(), "Long".into());
+    answer_browse(app, endpoint, rows, Some("page-1"));
+}
+
+fn answer_browse(app: &mut App, endpoint: BrowseEndpoint, rows: usize, next: Option<&str>) {
+    let (request_id, _) = app.pending_page_request.unwrap();
+    let details = crate::source::catalog::collection::Details {
+        title: "Long".into(), more: next.map(str::to_owned),
+        editable_entries: Some((0..rows).map(|i| Some(format!("entry-{i}"))).collect()), ..Default::default()
+    };
+    let page = crate::source::catalog::collection::Page { details, tracks: (0..rows).map(track).collect() };
+    app.apply(Response::Browsed { request_id, endpoint, title: "Long".into(), page: Box::new(Ok(page)) });
+}
+
+/// The page asked for on the next frame, if any.
+fn asked(app: &mut App, requests: &Receiver<Request>) -> Option<(u64, String)> {
+    requests.try_iter().for_each(drop);
+    app.tick_page();
+    let mut asked = requests.try_iter().filter_map(|request| match request {
+        Request::MoreTracks { request_id, token, .. } => Some((request_id, token)),
+        _ => None,
+    });
+    let first = asked.next();
+    assert!(asked.next().is_none());
+    first
+}
+
+#[test]
+fn a_long_list_loads_page_by_page_as_it_is_browsed() {
+    let (mut app, _driver, requests) = fixture();
+    open_long_playlist(&mut app, 100);
+    let answer = |app: &mut App, (request_id, token): (u64, String), page| {
+        app.apply(Response::MoreTracks { request_id, token, more: page });
+    };
+    let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+
+    // The page of 200 on screen fills up, and nothing beyond it is read.
+    let first = asked(&mut app, &requests).unwrap();
+    assert_eq!(first.1, "page-1");
+    assert!(app.awaiting() && !app.page_loading());
+    assert!(asked(&mut app, &requests).is_none(), "one page at a time");
+    answer(&mut app, first, Ok(more(100..200, Some("page-2"))));
+    assert_eq!((app.results.len(), app.selected), (200, 0));
+    assert_eq!(app.collection.as_ref().unwrap().editable_entries.as_ref().unwrap()[150].as_deref(), Some("entry-150"));
+    assert!(asked(&mut app, &requests).is_none());
+
+    // Close to the end, the next one is asked for. A failure is not repeated by itself.
+    app.selected = 150;
+    let second = asked(&mut app, &requests).unwrap();
+    answer(&mut app, second, Err("offline".into()));
+    assert_eq!((app.results.len(), app.status.as_str()), (200, "offline"));
+    assert!(app.collection.as_ref().unwrap().truncated && asked(&mut app, &requests).is_none());
+    press(&mut app, KeyCode::Char('r'));
+    assert!(requests.try_iter().all(|request| !matches!(request, Request::OpenBrowse { .. })));
+
+    // Page Down waits for the first row of the next page.
+    press(&mut app, KeyCode::PageDown);
+    let retry = asked(&mut app, &requests).unwrap();
+    assert_eq!((retry.1.as_str(), app.selected), ("page-2", 150));
+    answer(&mut app, retry, Ok(more(200..300, Some("page-3"))));
+    assert_eq!((app.selected, app.offset, app.status.as_str()), (200, 200, ""));
+
+    // End goes all the way down.
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.selected, 299);
+    for (page, next) in [(3, Some("page-4")), (4, Some("page-5")), (5, None)] {
+        let end = asked(&mut app, &requests).unwrap();
+        assert_eq!(end.1, format!("page-{page}"));
+        answer(&mut app, end, Ok(more(page * 100..page * 100 + 100, next)));
+        assert_eq!(app.selected, page * 100 + 99);
+    }
+    assert!(asked(&mut app, &requests).is_none() && app.status.is_empty());
+    let ids: Vec<_> = app.results.iter().map(|track| track.id.clone()).collect();
+    assert_eq!(ids, (0..600).map(|i| format!("song-{i}")).collect::<Vec<_>>());
+}
+
+#[test]
+fn moving_or_leaving_while_a_page_loads_keeps_the_list_right() {
+    let (mut app, _driver, requests) = fixture();
+    open_long_playlist(&mut app, 200);
+    app.turn_collection_page(true);
+    let (request_id, token) = asked(&mut app, &requests).unwrap();
+    app.selected = 7;
+    app.tick_page();
+    app.apply(Response::MoreTracks { request_id, token, more: Ok(more(200..300, Some("page-2"))) });
+    assert_eq!((app.selected, app.results.len()), (7, 300), "the cursor moved first");
+
+    app.selected = 260;
+    let (late, token) = asked(&mut app, &requests).unwrap();
+    app.open_browse(BrowseEndpoint::new("VLother"), "Other".into());
+    app.apply(Response::MoreTracks { request_id: late, token: token.clone(), more: Ok(more(300..400, None)) });
+    assert!(app.results.is_empty());
+    app.go_back();
+    assert_eq!((app.results.len(), app.selected), (300, 260));
+    let again = asked(&mut app, &requests).unwrap();
+    assert!(again.0 != late && again.1 == token);
+
+    // A reload, as after an edit, reads far enough to keep the place.
+    app.reload_collection();
+    assert!(requests.try_iter().any(|request| matches!(request, Request::OpenBrowse { rows: 261, .. })));
+    app.apply(Response::MoreTracks { request_id: again.0, token, more: Ok(more(300..400, None)) });
+    assert_eq!(app.results.len(), 300, "read before the edit");
+    answer_browse(&mut app, BrowseEndpoint::new("VLlong"), 299, None);
+    assert_eq!((app.results.len(), app.selected), (299, 260));
+}
+
+#[test]
+fn playing_a_long_list_reaches_every_song_once() {
+    for shuffle in [false, true] {
+        let (mut app, driver, requests) = fixture();
+        open_long_playlist(&mut app, 100);
+        requests.try_iter().for_each(drop);
+        app.play_collection(0, shuffle);
+        app.cycle_repeat();
+        let mut heard = vec![app.now.as_ref().unwrap().video_id.clone()];
+        let mut pages = Vec::new();
+        for _ in 0..299 {
+            loop {
+                let page = requests.try_iter().find_map(|request| match request {
+                    Request::MoreList { epoch, token, title } => { assert_eq!(title, "Long"); Some((epoch, token)) }
+                    Request::MoreQueue { .. } | Request::SeedQueue { .. } => panic!("a list must not start radio"),
+                    _ => None,
+                });
+                let Some((epoch, token)) = page else { break; };
+                pages.push((token.clone(), heard.len()));
+                let next = if token == "page-1" { more(100..200, Some("page-2")) } else { more(200..300, None) };
+                let before = app.now.as_ref().unwrap().video_id.clone();
+                app.apply(Response::MoreQueue { epoch, page: Ok(crate::source::youtube::watch::QueuePage {
+                    tracks: next.tracks.into_iter().map(|(track, _)| track).collect(), continuation: next.next, title: None,
+                }) });
+                let now = app.now.as_ref().unwrap();
+                assert_eq!((&now.video_id, &now.queue[now.playing.unwrap()].id), (&before, &before));
+            }
+            app.advance(1, false);
+            heard.push(app.now.as_ref().unwrap().video_id.clone());
+        }
+        // In order, pages are read near the end. Shuffled, they are mixed in at once.
+        let expected = if shuffle { [("page-1".into(), 1), ("page-2".into(), 1)] } else { [("page-1".into(), 96), ("page-2".into(), 196)] };
+        assert_eq!(pages, expected);
+        let in_order: Vec<_> = (0..300).map(|i| format!("song-{i}")).collect();
+        assert_eq!(heard == in_order, !shuffle);
+        if shuffle {
+            let late = heard[..150].iter().filter(|id| id[5..].parse::<usize>().unwrap() >= 100).count();
+            assert!((60..140).contains(&late), "{late} of 150 come from later pages");
+        }
+        heard.sort();
+        heard.dedup();
+        assert_eq!(heard.len(), 300);
+        drop(driver);
+    }
+}
+
+#[test]
+fn a_list_that_runs_dry_goes_on_when_its_next_page_arrives() {
+    let (mut app, _driver, requests) = fixture();
+    open_long_playlist(&mut app, 3);
+    app.play_collection(2, false);
+    resolve(&mut app, 2);
+    let epoch = requests.try_iter().find_map(|request| match request { Request::MoreList { epoch, .. } => Some(epoch), _ => None }).unwrap();
+    app.advance(1, true);
+    assert_eq!(app.now.as_ref().unwrap().video_id, "song-2");
+    assert!(app.status.starts_with("waiting"));
+    app.apply(Response::MoreQueue { epoch, page: Ok(crate::source::youtube::watch::QueuePage {
+        tracks: (3..9).map(track).collect(), continuation: None, title: None,
+    }) });
+    assert_eq!(app.now.as_ref().unwrap().video_id, "song-3");
+}
+
+#[test]
+fn an_artists_full_song_list_loads_page_by_page() {
+    let (mut app, _driver, requests) = fixture();
+    artist_preview(&mut app);
+    app.more_artist_songs(false);
+    let request_id = requests.try_iter().find_map(|request| match request { Request::ArtistSongs { request_id, .. } => Some(request_id), _ => None }).unwrap();
+    let details = crate::source::catalog::collection::Details { more: Some("page-1".into()), ..Default::default() };
+    app.apply(Response::ArtistSongs { request_id, browse_id: "UCartist".into(), page: Box::new(Ok(
+        crate::source::catalog::collection::Page { details, tracks: (0..100).map(track).collect() }
+    )) });
+    let songs = |app: &App| app.artist.as_ref().unwrap().content().unwrap().top_songs.len();
+    assert!(asked(&mut app, &requests).is_none());
+    app.artist.as_mut().unwrap().song = 60;
+    let (request_id, token) = asked(&mut app, &requests).unwrap();
+    app.apply(Response::MoreTracks { request_id, token, more: Err("offline".into()) });
+    assert!(asked(&mut app, &requests).is_none());
+    app.more_artist_songs(false);
+    let (request_id, token) = asked(&mut app, &requests).unwrap();
+    app.apply(Response::MoreTracks { request_id, token, more: Ok(more(95..150, Some("page-2"))) });
+    assert_eq!(songs(&app), 150, "repeated songs are listed once");
+    app.more_artist_songs(true);
+    let now = app.now.as_ref().unwrap();
+    assert_eq!((now.queue.len(), now.continuation.as_deref()), (150, Some("page-2")));
+}
+
+#[test]
+fn a_podcast_page_lists_episodes_and_playing_one_corrects_its_length() {
+    use crate::source::catalog::collection::{Details, Page};
+    use ratatui::{Terminal, backend::TestBackend};
+    let (mut app, driver, _requests) = fixture();
+    let screen = |app: &mut App| {
+        let mut terminal = Terminal::new(TestBackend::new(100, 36)).unwrap();
+        terminal.draw(|frame| crate::ui::render(frame, app, &mut crate::ui::MouseMap::default())).unwrap();
+        terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect::<String>()
+    };
+    let offers_download = |app: &App| app.page_action_items().iter()
+        .any(|item| matches!(item.action, Some(MenuAction::DownloadCollection)));
+    let minutes = |count: u64| Duration::from_secs(count * 60);
+    for (id, noun, podcast) in [("VLlist", "songs", false), ("MPSPshow", "episodes", true)] {
+        let endpoint = BrowseEndpoint::new(id);
+        app.open_browse(endpoint.clone(), "The list".into());
+        assert!(screen(&mut app).contains(&format!("Loading {noun}…")), "{id}");
+        let (request_id, _) = app.pending_page_request.unwrap();
+        let tracks = vec![Track { duration: Some(minutes(153)), ..track(3) }, track(4)];
+        let details = Details { title: "The list".into(), podcast, more: podcast.then(|| "next".into()), ..Details::default() };
+        app.apply(Response::Browsed { request_id, endpoint, title: "The list".into(), page: Box::new(Ok(Page { details, tracks })) });
+        let shown = screen(&mut app);
+        assert_eq!(shown.contains("2 episodes loaded • more"), podcast, "{id}");
+        assert_eq!(shown.contains("2 songs •"), !podcast, "{id}");
+        assert_eq!(offers_download(&app), !podcast, "{id}");
+        app.download_collection();
+        assert_eq!(app.menu().is_some(), !podcast, "{id}");
+        app.menu = None;
+    }
+
+    app.play_collection(0, false);
+    let length = |app: &mut App, exact| {
+        driver.events.send(PlayerEvent::Length { id: track(3).id, duration: exact }).unwrap();
+        app.poll_player();
+        let now = app.now.as_ref().unwrap();
+        assert_eq!(now.duration, now.queue[0].duration);
+        now.duration.unwrap()
+    };
+    assert_eq!(length(&mut app, minutes(155)), minutes(153), "another recording");
+    let exact = minutes(153) + Duration::from_secs(49);
+    assert_eq!(length(&mut app, exact), exact);
+    assert_eq!(length(&mut app, exact + Duration::from_secs(1)), exact, "an exact length stays");
+}
+
+#[test]
+fn search_marks_live_streams_and_keeps_their_artist_clickable() {
+    use ratatui::{Terminal, backend::TestBackend};
+    use crate::source::catalog::search::{Filter, Item};
+    let (mut app, _driver, _requests) = fixture();
+    app.view = View::Tracks;
+    app.query = "lofi".into();
+    app.search_items = [(0, true), (1, false)].map(|(index, live)| {
+        let artist = ArtistRef { name: "Lofi Girl".into(), endpoint: BrowseEndpoint::new("UClofi") };
+        let card = Card { subtitle: "Video • Lofi Girl".into(), artist_ref: Some(artist), ..song_card(index) };
+        Item { card, kind: Filter::Videos, track: Some(track(index)), live }
+    }).into();
+    let mut mouse = crate::ui::MouseMap::default();
+    for (width, height) in [(48, 24), (100, 36), (160, 42)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
+        let buffer = terminal.backend().buffer();
+        crate::ui::preview_buffer(&format!("live-search-{width}x{height}"), buffer);
+        let rows: Vec<Vec<&str>> = buffer.content.chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect()).collect();
+        let at = |words: &str| -> Vec<(u16, u16)> {
+            let words: Vec<_> = words.split("").filter(|part| !part.is_empty()).collect();
+            rows.iter().enumerate().flat_map(|(y, row)| row.windows(words.len()).enumerate()
+                .filter(|(_, part)| *part == words).map(move |(x, _)| (x as u16, y as u16)).collect::<Vec<_>>()).collect()
+        };
+        assert_eq!(at("LIVE").len(), 1, "{width}x{height}");
+        assert_eq!(at("LIVE · Video · Lofi Girl").len(), 1, "{width}x{height}");
+        let artists = at("Video · Lofi Girl");
+        assert_eq!(artists.len(), 2, "{width}x{height}");
+        for (index, (x, y)) in artists.into_iter().enumerate() {
+            let credit = Some(MouseAction::OpenArtistCredit(crate::app::ArtistCreditSource::Search(index), 0));
+            assert_eq!(mouse.action_at(x + 8, y), credit, "{width}x{height}");
+            assert_ne!(mouse.action_at(x + 7, y), credit, "{width}x{height}");
+        }
+    }
+}
+
 #[test]
 fn mixed_search_artist_song_cards_and_queue_titles_share_double_click_playback() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -1026,8 +1307,8 @@ fn mixed_search_artist_song_cards_and_queue_titles_share_double_click_playback()
                 let mut album = song_card(20);
                 album.target = Target::Open { endpoint: BrowseEndpoint::new("MPREalbum") };
                 app.search_items = vec![
-                    Item { kind: Filter::Albums, card: album, track: None },
-                    Item { kind: Filter::Songs, card: song_card(9), track: Some(track(9)) },
+                    Item { kind: Filter::Albums, card: album, track: None, live: false },
+                    Item { kind: Filter::Songs, card: song_card(9), track: Some(track(9)), live: false },
                 ];
                 app.results = vec![track(9)];
                 MouseAction::PlayTrack(1)
@@ -1131,8 +1412,8 @@ fn selected_song_menus_queue_the_correct_song_on_every_browsing_page_without_int
                     let mut album = song_card(20);
                     album.target = Target::Open { endpoint: BrowseEndpoint::new("MPREalbum") };
                     app.search_items = vec![
-                        Item { kind: Filter::Albums, card: album, track: None },
-                        Item { kind: Filter::Songs, card: song_card(9), track: Some(track(9)) },
+                        Item { kind: Filter::Albums, card: album, track: None, live: false },
+                        Item { kind: Filter::Songs, card: song_card(9), track: Some(track(9)), live: false },
                     ];
                     app.results = vec![track(9)];
                     app.selected = 1;
@@ -1187,7 +1468,7 @@ fn queue_actions_skip_nonplayable_and_unavailable_items_and_wait_for_an_active_q
     let no_queue_actions = |app: &App| assert!(app.page_action_items().iter().all(|item|
         !matches!(item.action, Some(MenuAction::PlaySelectionNext | MenuAction::QueueSelection))));
     app.view = View::Tracks;
-    app.search_items = vec![Item { kind: Filter::Albums, card: album.clone(), track: None }];
+    app.search_items = vec![Item { kind: Filter::Albums, card: album.clone(), track: None, live: false }];
     no_queue_actions(&app);
     artist_preview(&mut app);
     let artist = app.artist.as_mut().unwrap();
@@ -1437,7 +1718,7 @@ fn artist_songs_and_catalogue_are_clickable_and_page_without_starting_playback()
         app.artist.as_mut().unwrap().set_page(Ok(ArtistPage {
             artist, audience: None, description: None, art: None,
             top_songs: (0..20).map(|index| ArtistSong { track: track(index), plays: None }).collect(),
-            songs_endpoint: None, songs_truncated: false,
+            songs_endpoint: None, songs_more: None, songs_truncated: false,
             shelves: vec![Shelf { title: "Albums".into(), cards: (0..20).map(|index| Card {
                 title: format!("Album {index}"), subtitle: "Artist".into(), art: None, duration: None, artist_ref: None, additional_artists: Vec::new(),
                 target: Target::Open { endpoint: BrowseEndpoint::new(format!("MPRE{index}")) },
@@ -1782,7 +2063,7 @@ fn home_and_search_use_sixel_thumbnails_and_keep_the_terminal_cell_fallback() {
             };
             let key = card.art_key().to_string();
             app.apply_home(vec![Shelf { title: "Albums for you".into(), cards: vec![card.clone()] }]);
-            app.search_items = vec![Item { card, kind: Filter::Songs, track: Some(track(0)) }];
+            app.search_items = vec![Item { card, kind: Filter::Songs, track: Some(track(0)), live: false }];
             app.art.want(&key);
             app.art.store(key.clone(), Some(Cover::from_rgb(2, 2, [180, 90, 60].repeat(4))));
             app.view = view;

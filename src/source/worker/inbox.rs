@@ -30,7 +30,8 @@ impl Inbox {
     pub fn send(&self, request: Request) -> Result<()> {
         let mut pending = self.pending.lock().map_err(|_|anyhow!("read worker queue is unavailable"))?;
         let shutdown = matches!(request, Request::Shutdown);
-        let newer = !matches!(self.kind, Kind::Panels | Kind::Artwork) || matches!(request, Request::Watch { .. }) || shutdown;
+        // The next page of a list neither replaces what is being read nor is replaced by it.
+        let newer = !matches!(self.kind, Kind::Panels | Kind::Artwork) && !matches!(request, Request::MoreTracks { .. }) || matches!(request, Request::Watch { .. }) || shutdown;
         if newer { self.generation.fetch_add(1, Ordering::SeqCst); }
         if shutdown { pending.clear(); }
         if let Request::Watch { video_id } = &request {
@@ -47,7 +48,8 @@ impl Inbox {
             let key = operation(&request);
             pending.retain(|work| operation(&work.request) != key);
         }
-        let cancel = if matches!(request, Request::Art { .. } | Request::MoreQueue { .. } | Request::SeedQueue { .. } | Request::Shutdown) {
+        let cancel = if matches!(request, Request::Art { .. } | Request::MoreQueue { .. } | Request::MoreList { .. } | Request::SeedQueue { .. }
+            | Request::MoreTracks { .. } | Request::Shutdown) {
             None
         } else { Some(Cancellation::capture(self.generation.clone())) };
         let work = Work { request, cancel };
@@ -91,7 +93,8 @@ fn operation(request: &Request) -> u8 {
         Request::Lyrics { .. } => 2,
         Request::Related { .. } => 3,
         Request::Comments { .. } => 4,
-        Request::MoreQueue { .. } | Request::SeedQueue { .. } => 5,
+        Request::MoreQueue { .. } | Request::MoreList { .. } | Request::SeedQueue { .. } => 5,
+        Request::MoreTracks { .. } => 6,
         Request::Shutdown => 255,
         _ => 0,
     }
@@ -100,6 +103,21 @@ fn operation(request: &Request) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_next_page_of_a_list_is_always_answered_and_cancels_nothing() {
+        let inbox = Inbox::new(Kind::Browse);
+        let open = || Request::OpenBrowse { request_id: 1, endpoint: crate::source::BrowseEndpoint::new("VLlist"), title: String::new(), rows: 1 };
+        let more = || Request::MoreTracks { request_id: 2, token: "next".into(), title: String::new() };
+        inbox.send(open()).unwrap();
+        let opening = inbox.recv().unwrap();
+        inbox.send(more()).unwrap();
+        assert!(opening.cancel.unwrap().active());
+        inbox.send(open()).unwrap();
+        let paging = inbox.recv().unwrap();
+        assert!(matches!(paging.request, Request::MoreTracks { .. }) && paging.cancel.is_none());
+        assert!(matches!(inbox.recv().unwrap().request, Request::OpenBrowse { .. }));
+    }
+
     #[test]
     fn newer_browsing_supersedes_pending_and_running_reads() {
         let inbox = Inbox::new(Kind::Browse);
