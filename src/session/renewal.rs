@@ -447,6 +447,7 @@ pub(crate) mod tests {
         server
     }
 
+    #[cfg(windows)]
     pub(crate) fn ask_youtube() {
         *TEST_HOST.lock().unwrap() = Some("https://accounts.youtube.com".into());
     }

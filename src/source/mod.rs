@@ -16,23 +16,18 @@ pub mod youtube;
 
 pub use mtui_resolver::sapisid;
 
-use std::ffi::OsStr;
-use std::process::Command;
 use std::time::Duration;
 
 pub use mtui_resolver::StreamUrl;
 
 /// A command-line child that must never acquire a console of its own.
-pub(super) fn command(program: impl AsRef<OsStr>) -> Command {
-    #[allow(unused_mut)]
-    let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
 
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
     command
 }
 
