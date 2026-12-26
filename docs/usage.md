@@ -446,9 +446,8 @@ MTUI stores the resulting YouTube session cookies in its private configuration
 directory; it does not receive the password entered into the page.
 
 MTUI sends the session only to YouTube itself, for your library, Home, radio and
-history, and to play age-restricted songs. MTUI is unofficial: YouTube may
-restrict accounts used in such apps, so you sign in at your own risk. See the
-disclaimer in the [README](../README.md).
+history, and to play age-restricted songs. MTUI is unofficial, and
+you use it at your own responsibility.
 
 **Age-restricted songs.** YouTube gives these only to signed-in accounts. Once
 you are signed in, MTUI asks for such a song with your account, but only after
