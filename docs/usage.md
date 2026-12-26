@@ -24,6 +24,11 @@ by macOS.
 
 ### Installation
 
+> **Note:** this guide describes MTUI v0.13.0, a pre-release. The links and
+> commands below install the latest full release, v0.11.11, which does not have
+> everything described here. To install v0.13.0, follow the
+> [README](../README.md#install).
+
 **Windows** — download and run `MTUI-<version>-Setup-x64.exe` from the
 [latest release](https://github.com/lightzgls/mtui/releases/latest). The
 per-user installer needs no administrator permission. It gives MTUI a stable

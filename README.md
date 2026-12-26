@@ -4,28 +4,25 @@
 
 A lightweight YouTube Music player with cover art, lyrics, playlists, and controls you can click. Free and open source, built with Rust, with prebuilt Windows and Linux downloads. macOS builds from source.
 
-**[Download for Windows](https://github.com/lightzgls/mtui/releases/latest)** · [Linux installation](docs/usage.md#installation) · [See it in action](#preview) · [Usage guide](docs/usage.md) · [Report an issue](https://github.com/lightzgls/mtui/issues)
+**[Download v0.13.0 for Windows](https://github.com/lightzgls/mtui/releases/tag/v0.13.0)** · [Install on Linux](#install) · [See it in action](#preview) · [Usage guide](docs/usage.md) · [Report an issue](https://github.com/lightzgls/mtui/issues)
 
 [![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Flightzgls%2Fmtui%2Fdownload-stats%2Fbadge.json)](https://github.com/lightzgls/mtui/tree/download-stats) [![Repository views](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Flightzgls%2Fmtui%2Fdownload-stats%2Fviews-badge.json)](https://github.com/lightzgls/mtui/tree/download-stats)
 
 ![MTUI playing music in a terminal, with pixel cover art, a queue, lyrics, and playback controls](assets/previews/v0.12.1/player.png)
 
+> [!NOTE]
+> **This page describes MTUI v0.13.0, which is still a pre-release.** The latest full release is [v0.11.11](https://github.com/lightzgls/mtui/releases/tag/v0.11.11). It cannot save songs, has no Offline library, fixed colors, or automatic updates, and needs yt-dlp and more memory.
+
 - **Mouse or keyboard.** Click to select a song, double-click or press Enter to play, and drag to seek or reorder upcoming songs.
 - **More than a track list.** Browse Home, build a queue, and follow lyrics alongside cover art that sets the player's colors.
 - **Easy to try.** Prebuilt Windows and Linux downloads include sign-in; no Rust setup needed. Search and playback work without signing in.
 
-> [!WARNING]
+> [!NOTE]
 > **Disclaimer**
 >
-> **Unofficial.** MTUI is an independent personal project. Google and YouTube did not make, approve, or sponsor it, and have no connection to it or its contributors.
+> MTUI is an unofficial personal project with no connection to Google or YouTube. **If you use it, you do so at your own responsibility.** That includes following YouTube's terms and the copyright law where you live. It comes without any warranty; see the [license](LICENSE).
 >
-> **Your account.** Signing in is optional. YouTube's terms restrict unofficial apps, and it may limit or ban accounts used with them. Signing in, and playing age-restricted songs with your account, is your own decision and risk. MTUI never uses your account for downloads.
->
-> **Your responsibility.** Follow YouTube's terms and the copyright law where you live, and save only music you are allowed to save.
->
-> **Trademarks.** Google, YouTube, and YouTube Music are trademarks of Google LLC. They are named here only to say what MTUI works with.
->
-> **No warranty.** MTUI comes as it is, without any warranty. As far as the law allows, its contributors are not liable for damage or loss from using it, including lost accounts. See the [license](LICENSE).
+> Google, YouTube, and YouTube Music are trademarks of Google LLC.
 
 ## Preview
 
@@ -69,19 +66,25 @@ A lightweight YouTube Music player with cover art, lyrics, playlists, and contro
 
 ## Install
 
-**Windows**: download **MTUI-<version>-Setup-x64.exe** from the [latest release](https://github.com/lightzgls/mtui/releases/latest). The Windows installer requires no administrator permission. A single portable executable is also available.
+**Windows**: download **MTUI-0.13.0-Setup-x64.exe** from the [v0.13.0 release](https://github.com/lightzgls/mtui/releases/tag/v0.13.0). The Windows installer requires no administrator permission. A single portable executable is also available.
 
 **Linux (x64)**: run the installer as your normal user:
+
+```sh
+curl -fsSL https://github.com/lightzgls/mtui/releases/download/v0.13.0/install.sh | bash -s -- --version 0.13.0
+```
+
+**Prefer the latest full release?** Get [v0.11.11](https://github.com/lightzgls/mtui/releases/tag/v0.11.11) for Windows, or run this on Linux:
 
 ```sh
 curl -fsSL https://github.com/lightzgls/mtui/releases/latest/download/install.sh | bash
 ```
 
-The installer detects Debian/Ubuntu, Fedora, Arch, and openSUSE, verifies the download, and installs both the player and sign-in helper. Only missing system libraries need `sudo`; no Rust or compiler is needed. MTUI is installed for your user so in-app updates need no root access. Prebuilt Linux releases require glibc 2.34+; ARM and Alpine/musl need separate builds. A `.deb` and manual archive are also available. See the [Linux installation guide](docs/usage.md#installation), including how to inspect the script before running it.
+The Linux installer detects Debian/Ubuntu, Fedora, Arch, and openSUSE, verifies the download, and installs both the player and sign-in helper. Only missing system libraries need `sudo`; no Rust or compiler is needed. MTUI is installed for your user so in-app updates need no root access. Prebuilt Linux releases require glibc 2.34+; ARM and Alpine/musl need separate builds. A `.deb` and manual archive are also available. See the [Linux installation guide](docs/usage.md#installation), including how to inspect the script before running it.
 
 After installing, open a new terminal and type **`mtui`**. To uninstall, close MTUI and run **`mtui-uninstall`**. This removes the app and **all MTUI data**, including settings, saved sign-in sessions, history, logs, caches, and tools that older versions downloaded.
 
-MTUI updates itself: it downloads new versions in the background and installs them when you close it. Turn this off with **Settings → Automatic updates**, or open **Settings → Updates** to install a newer version at once. This works on Windows and writable Linux installations, independently of the Linux distribution. System-managed Linux packages still use their package manager. Settings label their platform support; tray controls remain Windows-only. See the [settings support table](docs/usage.md#settings-support) and [upgrade instructions](docs/usage.md#installation) for older Linux copies.
+MTUI updates itself to new full releases: it downloads them in the background and installs them when you close it. Turn this off with **Settings → Automatic updates**, or open **Settings → Updates** to install a newer version at once. This works on Windows and writable Linux installations, independently of the Linux distribution. System-managed Linux packages still use their package manager. Settings label their platform support; tray controls remain Windows-only. See the [settings support table](docs/usage.md#settings-support) and [upgrade instructions](docs/usage.md#installation) for older Linux copies.
 
 Playing and saving music, including as MP3 or FLAC, need nothing besides MTUI. Sign-in uses Microsoft Edge WebView2 on Windows and WebKitGTK on Linux; playback runs without a browser window. Minimal Linux systems may need additional system libraries.
 

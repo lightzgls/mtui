@@ -56,9 +56,15 @@ so only people who download the version themselves get it. Use a plain version
 such as `0.13.0`; the updater and the installer do not accept names like
 `0.13.0-beta`.
 
+The README then has to say which version it describes and link to it, because
+the usual links lead to the latest full release. The usage guide has a similar
+note under Installation.
+
 To make it a full release later, edit it on GitHub, clear **Set as a
 pre-release**, and choose **Set as the latest release**. Its notes then have to
-cover everything since the previous full release.
+cover everything since the previous full release. Remove the notes from the README
+and the usage guide, and point the README's links and commands to
+`releases/latest` again.
 
 ### Rebuild an Existing Version
 
