@@ -42,6 +42,24 @@ do not move an existing release tag or silently replace binaries for an
 ordinary update. v0.11.3's same-version refresh was an exception; its notes
 record the separate build source. v0.11.4 restores tag-to-build provenance.
 
+### Publish a Pre-release
+
+Start the version's notes with this line, which GitHub does not show:
+
+```md
+<!-- pre-release -->
+```
+
+The workflow then publishes the release as a pre-release. The download button,
+the Linux installer and MTUI's updater keep pointing to the latest full release,
+so only people who download the version themselves get it. Use a plain version
+such as `0.13.0`; the updater and the installer do not accept names like
+`0.13.0-beta`.
+
+To make it a full release later, edit it on GitHub, clear **Set as a
+pre-release**, and choose **Set as the latest release**. Its notes then have to
+cover everything since the previous full release.
+
 ### Rebuild an Existing Version
 
 When an existing release must explicitly be refreshed, dispatch the Release

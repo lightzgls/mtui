@@ -200,6 +200,10 @@ jobs:
           notes_args=(--generate-notes)
           if [[ -f "$notes" ]]; then
             notes_args=(--notes-file "$notes")
+            # Keeps the version away from the updater and the download button.
+            if grep -q '^<!-- pre-release -->' "$notes"; then
+              notes_args+=(--prerelease)
+            fi
           fi
           gh release create "$GITHUB_REF_NAME" \
             "dist/MTUI-$version-Setup-x64.exe#MTUI installer for Windows (x64)" \
