@@ -783,7 +783,7 @@ fn as_account(
     request: ResolveRequest<'_>,
     cancelled: &dyn Fn() -> bool,
 ) -> std::result::Result<StreamUrl, String> {
-    let cookies = Cookies::available().map_err(|error| format!("{error:#}"))?.ok_or(AGE_NEEDS_ACCOUNT)?;
+    let mut cookies = Cookies::available().map_err(|error| format!("{error:#}"))?.ok_or(AGE_NEEDS_ACCOUNT)?;
     let script = crate::runtime::config::dir().map_err(|error| format!("{error:#}"))?.join("player-script.js");
     crate::runtime::diagnostics::info("source", "age-restricted song asked for with the account");
     let mut ask = |cookies: &Cookies| {
@@ -791,13 +791,17 @@ fn as_account(
         resolver.resolve_as(&account, request, cancelled)
     };
     let mut answer = ask(&cookies);
-    if answer.as_ref().is_err_and(ResolveError::is_signed_out) {
-        let renewed = crate::session::rejected(&cookies).ok_or(AGE_NEEDS_ACCOUNT)?;
-        answer = ask(&renewed);
-        if answer.as_ref().is_err_and(ResolveError::is_signed_out) {
-            crate::session::authentication_failed(&renewed);
-            return Err(AGE_NEEDS_ACCOUNT.to_string());
+    // What another request has renewed meanwhile, a renewal, and a new session.
+    for _ in 0..3 {
+        if !answer.as_ref().is_err_and(ResolveError::is_signed_out) {
+            break;
         }
+        cookies = crate::session::rejected(&cookies).ok_or(AGE_NEEDS_ACCOUNT)?;
+        answer = ask(&cookies);
+    }
+    if answer.as_ref().is_err_and(ResolveError::is_signed_out) {
+        crate::session::authentication_failed(&cookies);
+        return Err(AGE_NEEDS_ACCOUNT.to_string());
     }
     answer.map_err(|error| error.to_string())
 }

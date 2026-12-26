@@ -2,6 +2,8 @@
 
 #[path = "../session/helper.rs"]
 mod session_helper;
+#[path = "../session/protocol.rs"]
+mod protocol;
 
 use std::path::PathBuf;
 
@@ -14,7 +16,8 @@ fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--choose-folder")) {
         return choose_folder();
     }
-    let header = session_helper::run(profile()?)?;
+    let (profile, quiet) = arguments()?;
+    let header = session_helper::run(profile, quiet)?;
     println!("{header}");
     Ok(())
 }
@@ -43,18 +46,21 @@ fn choose_folder() -> Result<()> {
     Ok(())
 }
 
-fn profile() -> Result<PathBuf> {
+/// The window's profile, and whether it has to stay out of sight.
+fn arguments() -> Result<(PathBuf, bool)> {
     let mut args = std::env::args_os().skip(1);
-    let mut profile = None;
+    let (mut profile, mut quiet) = (None, false);
     while let Some(arg) = args.next() {
         if arg == std::ffi::OsStr::new(PROFILE_ARG) {
             let value = args
                 .next()
                 .context("the sign-in helper needs a profile path")?;
             profile = Some(PathBuf::from(value));
+        } else if arg == std::ffi::OsStr::new(protocol::QUIET_ARG) {
+            quiet = true;
         } else {
             bail!("unknown sign-in helper argument: {}", arg.to_string_lossy());
         }
     }
-    profile.context("the sign-in helper needs a profile path")
+    Ok((profile.context("the sign-in helper needs a profile path")?, quiet))
 }

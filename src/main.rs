@@ -78,8 +78,8 @@ fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     update::cleanup_completed();
     #[cfg(windows)]
-    if session::helper_request() {
-        return session::run_helper();
+    if let Some(quiet) = session::helper_request() {
+        return session::run_helper(quiet);
     }
     #[cfg(windows)]
     if console::is_host() {

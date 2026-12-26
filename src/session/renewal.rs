@@ -3,7 +3,8 @@
 //! YouTube replaces parts of a sign-in from time to time and stops accepting
 //! the old ones. Its own pages ask for the new parts with one small request
 //! every ten minutes. This does the same while MTUI is open, and also when
-//! YouTube turns a request down, so that nobody has to sign in again.
+//! YouTube turns a request down, so that nobody has to sign in again. If that
+//! does not help, [`super::revival`] takes over.
 //!
 //! The sign-in is sent to YouTube only. Nothing here ever logs any of it.
 
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+use super::revival::{self, Revived};
 use super::{AUTHENTICATION_FAILED, SESSION_COMMIT, lock_profile};
 use crate::runtime::config::{Cookies, Import};
 use crate::runtime::diagnostics;
@@ -30,6 +32,9 @@ const INTERVAL: u64 = 600;
 const MAX_INTERVAL: u64 = 2 * 60 * 60;
 /// Before asking again after no answer, or after an answer that did not help.
 const PAUSE: u64 = 60;
+/// A sign-in that is turned down again this soon after a renewal needs more
+/// than another one.
+const RESCUE: Duration = Duration::from_secs(30 * 60);
 
 static STATE: Mutex<State> = Mutex::new(State::new(0));
 static RECOVERED: AtomicBool = AtomicBool::new(false);
@@ -47,6 +52,8 @@ struct State {
     last: Option<Outcome>,
     /// YouTube turned a request down, and no renewal has worked since.
     rejected: bool,
+    /// The last renewal that answered a request which had been turned down.
+    rescued: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +76,7 @@ impl State {
             failures: 0,
             last: None,
             rejected: false,
+            rescued: None,
         }
     }
 
@@ -236,6 +244,11 @@ fn renew_if_due() {
     if state.due(&import, sapisid::unix_now()) {
         state.renew(&import);
     }
+    let reachable = state.last != Some(Outcome::Unreachable);
+    drop(state);
+    if reachable {
+        revival::retry_if_due(&import);
+    }
 }
 
 /// YouTube turned down a request signed with these cookies. Renews them and
@@ -259,24 +272,40 @@ fn after_rejection(cookies: &Cookies) -> Option<Option<Cookies>> {
     }
     state.follow(&import);
     state.rejected = true;
+    let rescued = state.rescued.is_some_and(|at| at.elapsed() < RESCUE);
     let outcome = match state.last {
-        Some(last) if state.paused() => {
-            // Renewed a moment ago and still turned down. Another renewal would
-            // not change that, so it must not count as a recovery either.
-            state.rejected = last != Outcome::Renewed;
-            last
-        }
+        // Renewed a moment ago and still turned down.
+        Some(last) if state.paused() || (rescued && last == Outcome::Renewed) => last,
         _ => {
+            let missed = RECOVERED.load(Ordering::SeqCst);
             let outcome = state.renew(&import);
             // The request is about to be repeated, so there is nothing to catch up on.
-            RECOVERED.store(false, Ordering::SeqCst);
+            RECOVERED.store(missed, Ordering::SeqCst);
             if outcome == Outcome::Renewed {
+                state.rescued = Some(Instant::now());
                 return Import::load().and_then(|import| Cookies::from_header(&import.header)).map(Some);
             }
             outcome
         }
     };
-    (outcome != Outcome::Unreachable).then_some(None)
+    if outcome == Outcome::Unreachable {
+        return None;
+    }
+    // Another renewal would not change that, so it must not count as a recovery.
+    state.rejected = outcome != Outcome::Renewed;
+    // A new session comes with a page of its own.
+    state.page = None;
+    drop(state);
+    match revival::revive(&import) {
+        Revived::Yes => Import::load().and_then(|import| Cookies::from_header(&import.header)).map(Some),
+        Revived::No => Some(None),
+        Revived::Later => None,
+    }
+}
+
+/// What was missing without the account can be loaded now.
+pub(super) fn recovered() {
+    RECOVERED.store(true, Ordering::SeqCst);
 }
 
 /// Whether a renewal worked after YouTube had turned requests down, so that
@@ -288,6 +317,7 @@ pub fn take_recovered() -> bool {
 /// Lets a renewal that is under way finish before MTUI exits. YouTube may
 /// already have replaced the saved sign-in with one that is not saved yet.
 pub fn settle() {
+    revival::stop();
     let deadline = Instant::now() + Duration::from_secs(2);
     while matches!(STATE.try_lock(), Err(std::sync::TryLockError::WouldBlock)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
@@ -415,6 +445,10 @@ pub(crate) mod tests {
         let (url, server) = serve(replies.into_iter().map(|reply| (reply, Duration::ZERO)).collect());
         *TEST_HOST.lock().unwrap() = Some(url.trim_end_matches("/fixture").to_string());
         server
+    }
+
+    pub(crate) fn ask_youtube() {
+        *TEST_HOST.lock().unwrap() = Some("https://accounts.youtube.com".into());
     }
 
     pub(crate) fn save(header: &str, at: u64) {

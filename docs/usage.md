@@ -468,8 +468,16 @@ minutes, as an open YouTube tab does, and again when it starts. If YouTube turns
 down a request in between, MTUI renews the sign-in and repeats the request.
 No browser is involved, because one takes far more memory than MTUI.
 
-Only when YouTube refuses to renew the sign-in, for example after you change your
-password or sign out everywhere, does MTUI say once that it has expired.
+A sign-in that was not renewed for about two hours, because MTUI was closed or
+the computer was asleep, needs more than that. As soon as YouTube turns it down,
+MTUI runs the sign-in window out of sight. Google still recognizes the window's
+own profile, so MTUI gets a new session for the same account and repeats the
+request. In a test this took about 5 seconds and 90 MB. Music keeps playing
+meanwhile. This never happens while the normal renewal works, and MTUI does not
+repeat it if it did not help.
+
+Only when Google wants you to sign in again, for example after you change your
+password or sign out everywhere, does MTUI say once that the sign-in has expired.
 **Menu → Account** then offers to sign in again, or press `M`. Until then MTUI
 works as if signed out. The window keeps its own private profile, so if Google
 still recognizes it, it closes by itself within seconds. Signing in again to the

@@ -510,7 +510,7 @@ fn call(
     build: impl Fn(Option<&Cookies>) -> Result<reqwest::RequestBuilder>,
 ) -> Result<Value> {
     let cookies = http.account(cookies);
-    let send = |cookies| -> Result<(bool, Result<Value>)> {
+    let send = |cookies: Option<&Cookies>| -> Result<(bool, Result<Value>)> {
         let (status, raw) = http.send(build(cookies)?)?;
         let json = serde_json::from_slice::<Value>(&raw);
         let rejected = status == 401
@@ -526,14 +526,19 @@ fn call(
         };
         Ok((rejected, answer))
     };
-    let (rejected, answer) = send(cookies)?;
-    let Some(renewed) = cookies.filter(|_| rejected).and_then(crate::session::rejected) else {
-        return answer;
-    };
-    drop(answer);
-    let (rejected, answer) = send(Some(&renewed))?;
+    let (mut rejected, mut answer) = send(cookies)?;
+    let Some(mut account) = cookies.cloned() else { return answer };
+    // What another request has renewed meanwhile, a renewal, and a new session.
+    for _ in 0..3 {
+        if !rejected {
+            return answer;
+        }
+        let Some(renewed) = crate::session::rejected(&account) else { return answer };
+        account = renewed;
+        (rejected, answer) = send(Some(&account))?;
+    }
     if rejected {
-        crate::session::authentication_failed(&renewed);
+        crate::session::authentication_failed(&account);
     }
     answer
 }
@@ -1389,6 +1394,21 @@ mod tests {
             assert!(!crate::session::take_authentication_failure(), "nobody has to hear about it");
         }
 
+        // After a night with MTUI closed, only a new session helps.
+        save(SAVED, 3);
+        crate::session::revival_tests::browser_answers(crate::session::revival_tests::new_session);
+        let renewal = answers(vec![page(), answer("200 OK", &["SIDCC=b; Domain=.youtube.com"], "")]);
+        let (url, server) = serve(vec![
+            reply("200 OK", "0", "guest"), reply("200 OK", "0", "guest"), reply("200 OK", "1", "me"),
+        ]);
+        let cookies = Cookies::available().unwrap();
+        let json = post(&Http::new().unwrap(), &url, cookies.as_ref(), serde_json::json!({})).unwrap();
+        assert_eq!(json["name"], "me");
+        let requests = server.join().unwrap();
+        assert!(requests[1].contains("SIDCC=b") && requests[2].contains("PSIDTS=revived"));
+        assert_eq!(renewal.join().unwrap().len(), 2);
+        assert!(!crate::session::take_authentication_failure(), "nobody has to hear about it");
+
         // A request without the account never renews or repeats anything.
         let (url, server) = serve(vec![reply("200 OK", "0", "guest")]);
         assert_eq!(post(&Http::new().unwrap(), &url, None, serde_json::json!({})).unwrap()["name"], "guest");
@@ -1410,6 +1430,26 @@ mod tests {
         assert!(home_continuation(&serde_json::json!({"musicCarouselShelfRenderer":{
             "continuations":[{"nextContinuationData":{"continuation":"cards-only"}}]
         }})).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "renews the saved sign-in, which has to be expired, with the real window of the build in MTUI_EXE"]
+    fn live_expired_sign_in_comes_back() {
+        use crate::runtime::config::Import;
+        use crate::session::{renewal_tests, revival_tests};
+        renewal_tests::ask_youtube();
+        revival_tests::browser_answers(revival_tests::real_window);
+        let before = Import::load().unwrap();
+        let started = std::time::Instant::now();
+        let cookies = Cookies::available().unwrap();
+        let home = browse(&Http::new().unwrap(), cookies.as_ref(), "FEmusic_home").unwrap();
+        println!("answered after {:.1} s, windows opened: {}", started.elapsed().as_secs_f32(), revival_tests::opened());
+        assert_eq!(crate::source::youtube::account::logged_in(&home), Some(true));
+        assert_eq!(revival_tests::opened(), 1, "the sign-in was not expired");
+        let after = Import::load().unwrap();
+        assert!(after.header != before.header && after.at == before.at);
+        assert!(!crate::session::take_authentication_failure());
     }
 
     #[test]

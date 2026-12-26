@@ -74,10 +74,12 @@ fn profile_epoch() -> Result<u64> {
 
 #[cfg(windows)]
 mod helper;
+mod protocol;
 mod renewal;
+mod revival;
 pub use renewal::{keep_renewed, rejected, settle, take_recovered};
 #[cfg(test)]
-pub(crate) use renewal::tests as renewal_tests;
+pub(crate) use {renewal::tests as renewal_tests, revival::tests as revival_tests};
 
 #[cfg(not(windows))]
 const PROFILE_ARG: &str = "--profile";
@@ -87,19 +89,20 @@ const HELPER_ARG: &str = "--mtui-music-sign-in-helper";
 const HELPER_NAME: &str = "mtui-sign-in";
 const SESSION_NAME: &str = "MTUI sign-in window";
 
-/// Recognises the private child-process invocation before terminal setup.
+/// Recognises the private child-process invocation before terminal setup, and
+/// whether its window has to stay out of sight.
 #[cfg(windows)]
-pub fn helper_request() -> bool {
-    std::env::args_os().skip(1).any(|arg| arg == std::ffi::OsStr::new(HELPER_ARG))
+pub fn helper_request() -> Option<bool> {
+    let given = |wanted: &str| std::env::args_os().skip(1).any(|arg| arg == std::ffi::OsStr::new(wanted));
+    given(HELPER_ARG).then(|| given(protocol::QUIET_ARG))
 }
 
 /// Runs the embedded Windows helper, where the process main thread is free for
 /// the native window event loop. Its stdout is a private pipe owned by the
 /// parent MTUI process.
 #[cfg(windows)]
-pub fn run_helper() -> Result<()> {
-    let profile = crate::runtime::config::dir()?.join("webview");
-    let header = helper::run(profile)?;
+pub fn run_helper(quiet: bool) -> Result<()> {
+    let header = helper::run(window_profile()?, quiet)?;
     println!("{header}");
     Ok(())
 }
@@ -108,7 +111,7 @@ pub fn run_helper() -> Result<()> {
 /// on a worker thread, so the terminal remains responsive.
 ///
 /// Only called when the user asks for it: the window is a whole browser and
-/// takes far more memory than MTUI.
+/// takes far more memory than MTUI. [`revival`] is the one exception.
 pub fn sign_in(generation: &AtomicU64, expected: u64) -> Result<String> {
     let epoch = profile_epoch()?;
     let header = capture_session()?;
@@ -116,19 +119,26 @@ pub fn sign_in(generation: &AtomicU64, expected: u64) -> Result<String> {
     Ok(SESSION_NAME.to_string())
 }
 
-fn capture_session() -> Result<String> {
+/// Where the sign-in window keeps its own cookies.
+fn window_profile() -> Result<PathBuf> {
+    Ok(crate::runtime::config::dir()?.join("webview"))
+}
+
+fn window_command() -> Result<std::process::Command> {
     let executable = std::env::current_exe().context("could not locate the MTUI executable")?;
-    #[cfg(not(windows))]
-    let profile = crate::runtime::config::dir()?.join("webview");
     #[cfg(windows)]
-    let mut process = {
+    let process = {
         let mut process = crate::source::command(&executable);
         process.arg(HELPER_ARG);
         process
     };
     #[cfg(not(windows))]
-    let mut process = sign_in_command(&executable, &profile)?;
-    let output = process
+    let process = sign_in_command(&executable, &window_profile()?)?;
+    Ok(process)
+}
+
+fn capture_session() -> Result<String> {
+    let output = window_command()?
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -218,6 +228,8 @@ fn save(header: &str) -> Result<()> {
 /// logout into a failure; no authenticated request can be made without the
 /// files that were removed first.
 pub fn sign_out() -> Result<Option<String>> {
+    // A browser that is renewing the session holds on to its profile.
+    let stopped = revival::stop();
     let _lock = SESSION_COMMIT
         .lock()
         .map_err(|_| anyhow::anyhow!("session storage is unavailable"))?;
@@ -235,8 +247,18 @@ pub fn sign_out() -> Result<Option<String>> {
         .map(|error| format!("could not clear the saved Home: {error}"));
     let pending_warning =
         [pending, home].into_iter().flatten().reduce(|first, second| format!("{first}; {second}"));
-    let profile = crate::runtime::config::dir()?.join("webview");
-    match std::fs::remove_dir_all(&profile) {
+    let profile = window_profile()?;
+    let mut removed = fs::remove_dir_all(&profile);
+    // The processes of a stopped browser take a moment to end.
+    let tries = if stopped { 20 } else { 0 };
+    for _ in 0..tries {
+        if removed.is_ok() || !profile.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        removed = fs::remove_dir_all(&profile);
+    }
+    match removed {
         Ok(()) => Ok(pending_warning),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(pending_warning),
         Err(error) => {

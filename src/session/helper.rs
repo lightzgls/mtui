@@ -22,6 +22,8 @@ use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::WindowBuilder;
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
+use super::protocol;
+
 const MUSIC: &str = "https://music.youtube.com/";
 const TINY: &str = "https://music.youtube.com/robots.txt";
 /// The address behind Music's own "Sign in" button.
@@ -33,6 +35,11 @@ const POLL: Duration = Duration::from_millis(250);
 const COOKIE_SETTLE: Duration = Duration::from_millis(500);
 /// How long the tiny page may take to say whether the sign-in worked.
 const PATIENCE: Duration = Duration::from_secs(12);
+/// How long Google's form may stay open out of sight. If it recognizes the
+/// profile, it leads on well before that. If not, it waits for a person.
+const FORM_PATIENCE: Duration = Duration::from_secs(4);
+/// The longest a window may work out of sight.
+const QUIET_LIMIT: Duration = Duration::from_secs(30);
 /// Asks what the full page would say about the session, without showing it.
 /// The answer arrives later, so this is asked again until it is there.
 const TINY_CHECK: &str = r#"(() => {
@@ -86,29 +93,64 @@ fn needs_full_page(page: Page, answer: Option<Answer>, waited: Duration) -> bool
     }
 }
 
-pub fn run(profile: PathBuf) -> Result<String> {
+/// What a window that nobody sees says when it cannot go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stuck {
+    NeedsUser,
+    Failed,
+}
+
+/// Whether a hidden window should give up. It never opens the full page, which
+/// takes several times the memory.
+fn stuck(on_form: Option<Duration>, full_page: bool, running: Duration) -> Option<Stuck> {
+    if on_form.is_some_and(|waiting| waiting >= FORM_PATIENCE) {
+        Some(Stuck::NeedsUser)
+    } else if full_page || running >= QUIET_LIMIT {
+        Some(Stuck::Failed)
+    } else {
+        None
+    }
+}
+
+/// Returns the `Cookie` header of a session that YouTube Music accepts.
+///
+/// A `quiet` window stays out of sight and returns [`protocol::NEEDS_USER`] if
+/// Google wants to see a person.
+pub fn run(profile: PathBuf, quiet: bool) -> Result<String> {
     std::fs::create_dir_all(&profile)
         .with_context(|| format!("could not create {}", profile.display()))?;
 
     let mut event_loop = EventLoopBuilder::new().build();
+    #[cfg(target_os = "macos")]
+    if quiet {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        // No Dock icon, and the terminal stays in front.
+        event_loop.set_activation_policy(ActivationPolicy::Prohibited);
+        event_loop.set_activate_ignoring_other_apps(false);
+    }
     let window = WindowBuilder::new()
         .with_title("MTUI - Sign in to YouTube Music")
         .with_inner_size(LogicalSize::new(520.0, 680.0))
         .with_min_inner_size(LogicalSize::new(400.0, 480.0))
+        .with_visible(!quiet)
+        .with_focused(!quiet)
         .build(&event_loop)
         .context("could not create the YouTube Music sign-in window")?;
     let mut context = WebContext::new(Some(profile));
     let loaded_at = Rc::new(Cell::new(None));
+    let form_at = Rc::new(Cell::new(None));
     let page_generation = Rc::new(Cell::new(0_u64));
     let page = Rc::new(Cell::new(Page::Tiny));
     // Set when the form is done and leads to Music.
     let arrived = Rc::new(Cell::new(false));
     let page_loaded_at = Rc::clone(&loaded_at);
+    let form_loaded_at = Rc::clone(&form_at);
     let navigation_generation = Rc::clone(&page_generation);
     let (allowed, returning) = (Rc::clone(&page), Rc::clone(&arrived));
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_devtools(false)
         .with_hotkeys_zoom(false)
+        .with_focused(!quiet)
         .with_navigation_handler(move |url| {
             let instead = leaves_the_form(allowed.get(), &url);
             if instead {
@@ -119,9 +161,12 @@ pub fn run(profile: PathBuf) -> Result<String> {
         .with_on_page_load_handler(move |event, url| {
             if matches!(event, PageLoadEvent::Started) {
                 page_loaded_at.set(None);
+                form_loaded_at.set(None);
                 navigation_generation.set(navigation_generation.get().wrapping_add(1));
             } else if is_music_url(&url) {
                 page_loaded_at.set(Some(Instant::now()));
+            } else if is_form_url(&url) {
+                form_loaded_at.set(Some(Instant::now()));
             }
         });
     // A form needs no graphics processor, and doing without saves about 60 MB.
@@ -156,6 +201,7 @@ pub fn run(profile: PathBuf) -> Result<String> {
     let mut checking = None;
     let mut answered = None;
     let mut arrived_at = None;
+    let started = Instant::now();
     event_loop.run_return(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + POLL);
         match event {
@@ -176,7 +222,19 @@ pub fn run(profile: PathBuf) -> Result<String> {
                 answered = answered.filter(|(generation, _)| *generation == page_generation.get());
                 let answer_now = answered.map(|(_, answer)| answer);
                 let waited = arrived_at.map_or(Duration::ZERO, |at| now.duration_since(at));
-                if needs_full_page(page.get(), answer_now, waited) {
+                let full_page = needs_full_page(page.get(), answer_now, waited);
+                if quiet {
+                    let on_form = form_at.get().map(|at| now.duration_since(at));
+                    if let Some(stuck) = stuck(on_form, full_page, now.duration_since(started)) {
+                        *result.borrow_mut() = Some(match stuck {
+                            Stuck::NeedsUser => Ok(protocol::NEEDS_USER.to_string()),
+                            Stuck::Failed => Err(anyhow::anyhow!("YouTube Music did not confirm the session")),
+                        });
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
+                }
+                if full_page {
                     page.set(Page::Full);
                     answered = None;
                     let _ = webview.load_url(MUSIC);
@@ -224,6 +282,10 @@ pub fn run(profile: PathBuf) -> Result<String> {
 
 fn is_music_url(url: &str) -> bool {
     url == MUSIC.trim_end_matches('/') || url.starts_with(MUSIC)
+}
+
+fn is_form_url(url: &str) -> bool {
+    url.starts_with("https://accounts.google.com/")
 }
 
 /// Whether `url` is where the form leads: to Music, or to YouTube itself if it
@@ -308,6 +370,18 @@ mod tests {
         ] {
             assert!(!leaves_the_form(Page::Tiny, url), "{url}");
         }
+    }
+
+    #[test]
+    fn a_hidden_window_waits_for_google_but_never_for_a_person() {
+        let soon = Duration::from_secs(1);
+        assert!(is_form_url(SIGN_IN) && is_form_url("https://accounts.google.com/v3/signin/identifier"));
+        assert!(!is_form_url(TINY) && !is_form_url("https://accounts.google.com.evil.example/"));
+        assert_eq!(stuck(None, false, soon), None);
+        assert_eq!(stuck(Some(soon), false, soon), None, "it may still lead on");
+        assert_eq!(stuck(Some(FORM_PATIENCE), false, FORM_PATIENCE), Some(Stuck::NeedsUser));
+        assert_eq!(stuck(None, true, soon), Some(Stuck::Failed), "the full page stays closed");
+        assert_eq!(stuck(None, false, QUIET_LIMIT), Some(Stuck::Failed));
     }
 
     #[test]

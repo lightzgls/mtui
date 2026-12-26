@@ -91,7 +91,7 @@ Settings and sessions live in `%APPDATA%\mtui` on Windows, or `$XDG_CONFIG_HOME/
 
 Search and playback work without an account. Press **M** or open **Menu → Account & Sessions** to sign in for personalized Home and radio queues, playlists, likes, and listening-history sync. YouTube account history must be enabled for history writes.
 
-**Staying signed in.** While MTUI is open, it renews your sign-in with a small request to YouTube every ten minutes, as an open YouTube tab does. It never opens a browser for that. It asks you to sign in again only when YouTube refuses the renewal, for example after you change your password.
+**Staying signed in.** While MTUI is open, it renews your sign-in with a small request to YouTube every ten minutes, as an open YouTube tab does. After a long break, for example a night with MTUI closed, that is not enough. MTUI then runs the sign-in window out of sight for a few seconds, and your sign-in works again. It asks you to sign in again only when Google does, for example after you change your password.
 
 **Age-restricted songs** play once you are signed in, because YouTube gives them only to accounts. To keep your account out of playback entirely, turn off **Settings → Play age-restricted songs**. Songs that need YouTube Premium do not play.
 
@@ -116,7 +116,7 @@ Click cards, links, tabs, and player controls. Artist sections have mouse paging
 
 ## Resource use
 
-MTUI plays and saves music by itself. No browser or other helper program runs beside it.
+MTUI plays and saves music by itself, without a browser or any other helper program. Only signing in, and renewing a sign-in after a long break, need a browser window.
 
 | While you… | Memory |
 |---|---|
@@ -127,6 +127,7 @@ MTUI plays and saves music by itself. No browser or other helper program runs be
 | save songs while a song plays | around 25 MB |
 | search, skip, and save songs all at once | around 35 MB |
 | sign in | around 150 MB, until the window closes |
+| come back after a long break, signed in | around 90 MB, for about 5 seconds |
 
 Memory is the most MTUI reached, rounded, and does not include the terminal. Measured on Windows 11. Linux, macOS, and playing with the window closed have not been measured.
 
