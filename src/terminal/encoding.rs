@@ -1,4 +1,4 @@
-//! Small shared encodings for terminal graphics and Windows launch arguments.
+//! The encoding of Windows launch arguments.
 
 pub fn base64(bytes: &[u8]) -> Vec<u8> {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

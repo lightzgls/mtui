@@ -181,10 +181,10 @@ fn the_sidebar_queue_has_room_for_artists() {
     let (mut app, _, _) = setup();
     for (width, height, songs) in [(120, 30, 2), (120, 36, 3), (213, 50, 4)] {
         let (terminal, mouse) = draw(&mut app, width, height, "sidebar-artists");
-        for song in 0..songs {
+        for (song, track) in app.results.iter().enumerate().take(songs) {
             let (x, y) = locate(&mouse, width, height, MouseAction::SelectPageRow(song));
             let row: String = (x..width).map(|x| terminal.backend().buffer()[(x, y)].symbol()).collect();
-            assert!(row.contains(&app.results[song].uploader), "{width}x{height}: {row}");
+            assert!(row.contains(&track.uploader), "{width}x{height}: {row}");
         }
     }
 }
