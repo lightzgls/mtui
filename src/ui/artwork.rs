@@ -1,58 +1,15 @@
-//! Artwork state, sizing, and terminal image placement.
+//! Draws covers as text.
 
 use ratatui::Frame;
-use ratatui::buffer::CellDiffOption;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::app::{App, CoverSize, ImageBound, ImagePlan};
-use crate::terminal::graphics::Graphics;
+use crate::app::{App, CoverSize};
 use crate::source::cover::Cover;
 
 use super::mouse::{MouseMap, MouseTarget};
-
-/// Reserves the pane for an image the event loop will paint, and returns where
-/// and how big it should be.
-///
-/// Nothing is drawn here beyond the frame around it: protocol pixels arrive by
-/// escape sequence, outside anything ratatui knows about. The cells underneath
-/// are marked [`CellDiffOption::Skip`] so the next redraw leaves them alone --
-/// without that, ratatui would repaint blanks over the picture every frame.
-pub(super) fn plan_image(
-    frame: &mut Frame,
-    cover: &Cover,
-    area: Rect,
-    graphics: Graphics,
-    size: CoverSize,
-) -> Option<ImagePlan> {
-    let (cell_w, cell_h) = graphics.cell;
-    let maximum = usable(area, size);
-    let (cols, rows) = fit_cells(cover, maximum, graphics.cell);
-    if cols == 0 || rows == 0 {
-        return None;
-    }
-    let (col, row) = place(frame, area, (cols, rows), size);
-
-    for y in row..row + rows {
-        for x in col..col + cols {
-            frame.buffer_mut()[(x, y)].set_diff_option(CellDiffOption::Skip);
-        }
-    }
-
-    Some(ImagePlan {
-        col,
-        row,
-        width: cols * cell_w,
-        height: rows * cell_h,
-        bound: if cols == maximum.0 {
-            ImageBound::Columns(cols)
-        } else {
-            ImageBound::Rows(rows)
-        },
-    })
-}
 
 /// Largest whole-cell box that holds the cover at its own aspect ratio, given
 /// how many pixels a cell is.

@@ -63,12 +63,12 @@ Tests never save to your own `settings.json`. A test about saved settings starts
 Test Windows graphics using an existing build:
 
 ```powershell
-./scripts/test-graphics.ps1 -Exe ./target/release/mtui.exe -ExpectSixel
+./scripts/test-graphics.ps1 -Exe ./target/release/mtui.exe
 ```
 
 The probe opens and closes temporary consoles, checking both the Windows Terminal code path and the native fallback. It does not create an audio device, access an account, or replace the currently running player.
 
-`-ExpectSixel` requires Windows Terminal 1.22+ to be installed; omit this flag when testing only the fallback. The Full suite also checks focus records arriving before capability replies and bitmap thumbnails on Home/search. These tests do not replace verification of actual rendering.
+The Full suite also checks focus records arriving before the terminal's reply and thumbnails on Home/search. These tests do not replace verification of actual rendering.
 
 ## Testing Linux Installation and Updates
 

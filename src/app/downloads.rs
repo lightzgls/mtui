@@ -758,12 +758,11 @@ impl App {
             })
             .collect();
         if !files.is_empty() {
-            let edge = self.art.edge();
             self.downloads.offline_covers = Some(std::thread::spawn(move || {
                 files
                     .into_iter()
                     .map(|(id, path)| {
-                        let cover = local::read_media(&path, edge).0;
+                        let cover = local::read_media(&path, crate::terminal::graphics::art::EDGE).0;
                         (id, cover)
                     })
                     .collect()
@@ -776,9 +775,8 @@ impl App {
             return;
         };
         let path = entry.path.clone();
-        let edge = self.cover_edge();
         self.downloads.media = Some(std::thread::spawn(move || {
-            let (art, lyrics) = local::read_media(&path, edge);
+            let (art, lyrics) = local::read_media(&path, crate::source::cover::EDGE);
             (id, art, lyrics)
         }));
     }
@@ -830,7 +828,6 @@ impl App {
                 .map(Panel::Ready)
                 .unwrap_or_else(|| Panel::Empty("No offline lyrics".into()));
             self.cover = art;
-            self.invalidate_artwork(super::ImageSource::Playing);
             changed = true;
         }
         if self

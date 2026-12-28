@@ -27,14 +27,13 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use crossterm::cursor::{MoveTo, RestorePosition, SavePosition};
 #[cfg(not(windows))]
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::event::Event;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
 #[cfg(not(windows))]
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-use crossterm::{execute, queue};
+use crossterm::execute;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 #[cfg(windows)]
@@ -54,7 +53,6 @@ use player::Player;
 use runtime::{config, diagnostics, instance, update};
 use source::worker::SourceWorker;
 use terminal::{console, graphics, pointer, refresh};
-use terminal::graphics::{kitty, sixel};
 
 /// Poll cadence without input. Actual drawing follows visible changes.
 const TICK: Duration = Duration::from_millis(200);
@@ -97,7 +95,7 @@ fn main() -> Result<()> {
         console::prepare_parent();
         console::attach()?;
         let graphics = graphics::detect();
-        println!("{}", serde_json::json!({ "sixel": graphics.sixel, "kitty": graphics.kitty,
+        println!("{}", serde_json::json!({
             "cell_width": graphics.cell.0, "cell_height": graphics.cell.1 }));
         console::detach()?;
         return Ok(());
@@ -198,9 +196,8 @@ fn run_foreground(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
         return Ok(());
     }
 
-    app.set_graphics(graphics::detect());
-    app.invalidate_image();
-    diagnostics::info("graphics", &format!("detected {:?}; artwork mode {}", app.graphics, app.image_renderer().label()));
+    app.graphics = graphics::detect();
+    diagnostics::info("graphics", &format!("detected {:?}", app.graphics));
 
     // Each foreground owner gets duplicate helper pipes. The graphics probe
     // has already released its copies before normal input begins.
@@ -225,6 +222,7 @@ fn run_foreground(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
     let mut activation_until = None;
     let mut refresh = refresh::Refresh::new(Instant::now());
     let mut redraw = true;
+    let mut pending = None;
 
     let result = (|| -> Result<()> {
         while !app.should_quit && !app.wants_background {
@@ -261,31 +259,6 @@ fn run_foreground(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
                     .terminal
                     .draw(|frame| ui::render(frame, app, &mut mouse))
                     .context("could not draw the foreground")?;
-
-                // Protocol images live outside ratatui's buffer, so nothing it
-                // draws can erase them. Clear and rebuild in the same breath.
-                if app.image_needs_clearing() {
-                    if app.painted_with_kitty() {
-                        for image in app.painted_images() {
-                            foreground
-                                .terminal
-                                .backend_mut()
-                                .write_all(&kitty::delete(kitty::placement_id(image)))
-                                .context("could not remove a Kitty image")?;
-                        }
-                    }
-                    foreground
-                        .terminal
-                        .clear()
-                        .context("could not clear the foreground")?;
-                    app.invalidate_image();
-                    foreground
-                        .terminal
-                        .draw(|frame| ui::render(frame, app, &mut mouse))
-                        .context("could not redraw the foreground")?;
-                }
-                paint_cover(app, foreground.terminal.backend_mut())
-                    .context("could not draw the cover")?;
             }
             if console::closed() {
                 app.handle_window_loss(console::end_task_requested());
@@ -295,10 +268,13 @@ fn run_foreground(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
 
             // Block for input, but wake so clocks and workers advance.
             let tick = app.tick(if app.awaiting() { BUSY_TICK } else { TICK });
-            if let Some(event) = input
-                .next(tick)
-                .context("could not poll foreground input")?
-            {
+            let event = match pending.take() {
+                Some(event) => Some(event),
+                None => input.next(tick).context("could not poll foreground input")?,
+            };
+            if let Some(event) = event {
+                let event = refresh::latest_step(event, pointer.resizing(), &mut pending, || input.next(Duration::ZERO))
+                    .context("could not poll foreground input")?;
                 match event {
                     Event::Key(key) if key.is_press() => {
                         redraw = true;
@@ -325,7 +301,6 @@ fn run_foreground(app: &mut App, tray: &mut Option<Tray>, media: &Option<media::
                                 .resize(Rect::new(0, 0, width, height))
                                 .context("could not resize the foreground")?;
                         }
-                        app.invalidate_image();
                         // A font/DPI change invalidates the entire physical
                         // grid even if its row and column count is unchanged.
                         foreground.terminal.clear().context("could not repaint the resized foreground")?;
@@ -753,39 +728,4 @@ fn sync_media(app: &mut App, media: &Option<media::MediaSession>) {
         while let Some(command) = session.next_command() { app.handle_media(command); }
         session.publish(app.media_info());
     }
-}
-
-/// Paints the planned cover as terminal pixels, if it is not already on screen.
-///
-/// Encoding runs here rather than in the renderer: it costs tens of
-/// milliseconds and happens once per track, which is fine between frames and
-/// would not be fine inside one.
-fn paint_cover(app: &mut App, out: &mut impl Write) -> Result<()> {
-    let images = app.images_to_paint();
-    if images.is_empty() {
-        return Ok(());
-    }
-    let kitty_enabled = app.kitty_images();
-    for (cover, image) in &images {
-        let plan = image.plan;
-        let (width, height) = (u32::from(plan.width), u32::from(plan.height));
-        let rgb = cover.resample(width, height);
-        let payload = if kitty_enabled {
-            let id = kitty::placement_id(image);
-            out.write_all(&kitty::delete(id))?;
-            kitty::encode(&rgb, width, height, plan.bound, id)
-        } else {
-            sixel::encode(&rgb, width, height)
-        };
-
-        // Save and restore around each write: drawing an image leaves the
-        // cursor after it, and ratatui has already placed the input cursor.
-        queue!(out, SavePosition, MoveTo(plan.col, plan.row))?;
-        out.write_all(&payload)?;
-        queue!(out, RestorePosition)?;
-    }
-    out.flush()?;
-    drop(images);
-    app.mark_painted(kitty_enabled);
-    Ok(())
 }

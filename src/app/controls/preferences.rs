@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::runtime::config;
 use crate::source::local;
-use crate::runtime::config::{CoverStyle, ImageRenderer};
+use crate::runtime::config::CoverStyle;
 use crate::player::{Command, OutputDevice};
 
 use crate::app::{App, Overlay};
@@ -18,7 +18,6 @@ pub enum Setting {
     AgeRestrictedSongs,
     Theme,
     Cover,
-    Renderer,
     Layout,
     KeyHints,
     Discord,
@@ -31,13 +30,12 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::Output,
         Self::PrecisionVolume,
         Self::AgeRestrictedSongs,
         Self::Theme,
         Self::Cover,
-        Self::Renderer,
         Self::Layout,
         Self::KeyHints,
         Self::Discord,
@@ -59,7 +57,7 @@ impl Setting {
     pub fn section(self) -> &'static str {
         match self {
             Self::Output | Self::PrecisionVolume | Self::AgeRestrictedSongs => "Playback",
-            Self::Theme | Self::Cover | Self::Renderer | Self::Layout | Self::KeyHints => "Appearance",
+            Self::Theme | Self::Cover | Self::Layout | Self::KeyHints => "Appearance",
             Self::Discord | Self::Tray | Self::TrayClick => "Integrations",
             Self::DownloadFolder | Self::AutoUpdate | Self::Updates | Self::Terminal => "App",
         }
@@ -73,7 +71,6 @@ impl Setting {
             Self::Theme => "Colors",
             Self::Layout => "Panel sizes",
             Self::Cover => "Cover style",
-            Self::Renderer => "Artwork display",
             Self::KeyHints => "Show key hints",
             Self::Discord => "Discord presence",
             Self::Tray => "Keep tray icon visible",
@@ -93,7 +90,6 @@ impl Setting {
             Self::Theme => "Follow the current song's cover, or keep one color. High contrast makes all text easy to read.",
             Self::Layout => "Drag the lines between panels to resize them. Press Enter here to restore the original sizes.",
             Self::Cover => "Choose detailed artwork or a cover drawn with text.",
-            Self::Renderer => "Automatic detects support; Kitty and SIXEL need a compatible terminal.",
             Self::KeyHints => "Show subtle shortcuts beside buttons and in menus. The keyboard reference remains available in Help.",
             Self::Discord => "Share your current song and playback state on Discord.",
             Self::Tray => "Keep tray controls available while the terminal is open.",
@@ -132,7 +128,6 @@ impl Setting {
 pub enum ChoiceValue {
     Output(Option<String>),
     Cover(CoverStyle),
-    Renderer(ImageRenderer),
     Terminal(config::TerminalHost),
     Theme(config::Theme),
 }
@@ -293,7 +288,6 @@ impl App {
                     Setting::Theme => self.theme.label().to_string(),
                     Setting::Layout => if self.splits.layout == config::Layout::default() { "Original" } else { "Custom" }.to_string(),
                     Setting::Cover => cover_label(self.cover_style).to_string(),
-                    Setting::Renderer => renderer_label(self.image_renderer).to_string(),
                     Setting::KeyHints => if self.show_key_hints { "On" } else { "Off" }.to_string(),
                     Setting::Discord => {
                         if self.presence_enabled() { "On" } else { "Off" }.to_string()
@@ -331,20 +325,6 @@ impl App {
                 .collect(),
             Setting::Terminal => config::TerminalHost::available()
                 .into_iter().map(|value| (value.label().to_string(), ChoiceValue::Terminal(value))).collect(),
-            Setting::Renderer => [
-                ImageRenderer::Automatic,
-                ImageRenderer::PixelArt,
-                ImageRenderer::Kitty,
-                ImageRenderer::Sixel,
-            ]
-            .into_iter()
-            .map(|value| {
-                (
-                    renderer_label(value).to_string(),
-                    ChoiceValue::Renderer(value),
-                )
-            })
-            .collect(),
             Setting::PrecisionVolume | Setting::AgeRestrictedSongs | Setting::Layout | Setting::KeyHints | Setting::Discord | Setting::Tray | Setting::TrayClick | Setting::AutoUpdate | Setting::Updates | Setting::DownloadFolder => Vec::new(),
         };
         values
@@ -353,7 +333,6 @@ impl App {
                 let current = match &value {
                     ChoiceValue::Output(output) => *output == self.output_device,
                     ChoiceValue::Cover(style) => *style == self.cover_style,
-                    ChoiceValue::Renderer(renderer) => *renderer == self.image_renderer,
                     ChoiceValue::Terminal(host) => *host == self.terminal_host,
                     ChoiceValue::Theme(theme) => *theme == self.theme,
                 };
@@ -536,7 +515,6 @@ impl App {
                 match choice {
                     ChoiceValue::Output(output) => self.set_audio_output(output),
                     ChoiceValue::Cover(style) => self.set_cover_style(style),
-                    ChoiceValue::Renderer(renderer) => self.set_image_renderer(renderer),
                     ChoiceValue::Terminal(host) => self.set_terminal_host(host),
                     ChoiceValue::Theme(theme) => self.set_theme(theme),
                 }
@@ -560,7 +538,6 @@ impl App {
                 self.set_theme(themes[(index + step) % themes.len()]);
             }
             Setting::Cover => self.cycle_cover_style(forward),
-            Setting::Renderer => self.cycle_image_renderer(forward),
             Setting::Terminal => {
                 let hosts = config::TerminalHost::available();
                 let index = hosts.iter().position(|host| *host == self.terminal_host).unwrap_or(0);
@@ -616,15 +593,6 @@ pub fn cover_label(style: CoverStyle) -> &'static str {
     }
 }
 
-pub fn renderer_label(renderer: ImageRenderer) -> &'static str {
-    match renderer {
-        ImageRenderer::Automatic => "Automatic",
-        ImageRenderer::Kitty => "Kitty images",
-        ImageRenderer::Sixel => "SIXEL images",
-        ImageRenderer::PixelArt => "Terminal cells",
-    }
-}
-
 pub(in crate::app) const VOLUME_STEP: f32 = 0.05;
 
 pub(in crate::app) const PRECISION_VOLUME_STEP: f32 = 0.01;
@@ -651,11 +619,6 @@ pub(in crate::app) fn next_output_device(
 }
 
 impl App {
-
-    pub fn image_renderer(&self) -> ImageRenderer {
-        self.image_renderer
-    }
-
 
     pub(in crate::app) fn poll_folder_chooser(&mut self) -> bool {
         let Some(editor) = &mut self.preferences.folder else { return false };
@@ -702,7 +665,6 @@ impl App {
             precision_volume: self.precision_volume,
             show_key_hints: self.show_key_hints,
             cover_style: self.cover_style,
-            image_renderer: self.image_renderer,
             volume: self.volume_save.map_or_else(|| self.snapshot().volume, |(_, volume)| volume),
             output_device: self.output_device.clone(),
             parallel_downloads: self.downloads.parallel,
@@ -826,39 +788,8 @@ impl App {
         let settings = config::Settings { cover_style: style, ..self.current_settings() };
         match settings.save() {
             Ok(()) => {
-                let previous_edge = self.cover_edge();
                 self.cover_style = style;
-                self.images.clear();
-                self.sync_art_resolution(previous_edge);
                 self.status = format!("song covers set to {}", style.label());
-            }
-            Err(err) => {
-                crate::runtime::diagnostics::error("config", &format!("could not save settings: {err:#}"));
-                self.status = format!("could not save settings: {err:#}");
-            }
-        }
-    }
-
-
-    pub(in crate::app) fn cycle_image_renderer(&mut self, forward: bool) {
-        let renderer = if forward {
-            self.image_renderer.next()
-        } else {
-            self.image_renderer.previous()
-        };
-        self.set_image_renderer(renderer);
-    }
-
-
-    pub(in crate::app) fn set_image_renderer(&mut self, renderer: ImageRenderer) {
-        let settings = config::Settings { image_renderer: renderer, ..self.current_settings() };
-        match settings.save() {
-            Ok(()) => {
-                let previous_edge = self.cover_edge();
-                self.image_renderer = renderer;
-                self.images.clear();
-                self.sync_art_resolution(previous_edge);
-                self.status = format!("image renderer set to {}", renderer.label());
             }
             Err(err) => {
                 crate::runtime::diagnostics::error("config", &format!("could not save settings: {err:#}"));

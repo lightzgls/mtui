@@ -163,6 +163,35 @@ impl Card {
             .find(|field| TYPES.contains(field))
     }
 
+    /// The word to show for what this is: YouTube Music's own, or what the card
+    /// opens when it sent none. Empty when neither says.
+    pub fn type_name(&self) -> &str {
+        match &self.target {
+            Target::Open { endpoint } if endpoint.browse_id.starts_with("MPSP") => "Podcast",
+            target => self.kind().unwrap_or(match target {
+                Target::Artist { .. } => "Artist",
+                // Songs count plays, videos count views or spell out their length.
+                Target::Play { .. } if self.subtitle.split('•').any(|field| {
+                    field.trim().ends_with(" views") || spoken_duration(field).is_some()
+                }) => "Video",
+                Target::Play { .. } => "Song",
+                Target::Open { endpoint } => match endpoint.browse_id.as_str() {
+                    id if id.starts_with("MPRE") => "Album",
+                    id if ["VL", "PL", "RD"].iter().any(|list| id.starts_with(list)) => "Playlist",
+                    _ => "",
+                },
+            }),
+        }
+    }
+
+    /// Names the artist of a song that YouTube Music lists under theirs.
+    pub fn credit(&mut self, artist: &ArtistRef) {
+        let mut fields: Vec<_> = self.subtitle.split('•').map(str::trim).filter(|field| !field.is_empty()).collect();
+        fields.insert(usize::from(self.kind().is_some()), &artist.name);
+        self.subtitle = fields.join(" • ");
+        self.artist_ref = Some(artist.clone());
+    }
+
     /// What the subtitle says once the type marker has been taken out of it, so
     /// a card drawing the marker as its own badge does not also print it in the
     /// line underneath.
@@ -172,7 +201,7 @@ impl Card {
             .split('•')
             .map(str::trim)
             .filter(|field| {
-                !field.is_empty() && Some(*field) != kind && parse_duration(field).is_none()
+                !field.is_empty() && Some(*field) != kind && length(field).is_none()
             })
             .collect::<Vec<_>>()
             .join(" • ")
@@ -382,9 +411,9 @@ pub fn stream_feed(http: &Http, cookies: Option<&Cookies>, mut emit: impl FnMut(
         drop(json);
         let request = post_request_as(http, BROWSE_URL, session, MUSIC_CLIENT_VERSION, serde_json::json!({"continuation": token}))?
             .timeout(HOME_TIMEOUT);
-        let Ok((status, raw)) = http.send(request) else { break; };
+        let Ok((status, page)) = http.read_page(request, &[]) else { break; };
         if !(200..300).contains(&status) { break; }
-        let Ok(next) = serde_json::from_slice::<Value>(&raw) else { break; };
+        let Ok(next) = page else { break; };
         json = next;
         let more: Vec<_> = parse_shelves(&json).into_iter().filter(|shelf| titles.insert(shelf.title.clone()))
             .take(24usize.saturating_sub(count)).collect();
@@ -511,15 +540,14 @@ fn call(
 ) -> Result<Value> {
     let cookies = http.account(cookies);
     let send = |cookies: Option<&Cookies>| -> Result<(bool, Result<Value>)> {
-        let (status, raw) = http.send(build(cookies)?)?;
-        let json = serde_json::from_slice::<Value>(&raw);
+        let (status, json) = http.read_page(build(cookies)?, &[])?;
         let rejected = status == 401
             || json.as_ref().is_ok_and(|json| {
                 json.pointer("/error/code").and_then(Value::as_u64) == Some(401)
                     || crate::source::youtube::account::logged_in(json) == Some(false)
             });
         let answer = if (200..300).contains(&status) {
-            json.map_err(Into::into)
+            json
         } else {
             let error = json.ok();
             Err(anyhow::anyhow!("{}", crate::source::errors::message(status, error.as_ref().and_then(|json| json.get("error")))))
@@ -1075,7 +1103,7 @@ pub(in crate::source) fn parse_card(item: &Value) -> Option<Card> {
             additional_artists: additional_artists(subtitle_runs),
             target: target(&two_row["navigationEndpoint"], &title, artist_hint)?,
             title,
-            duration: subtitle.split('•').map(str::trim).find_map(parse_duration),
+            duration: subtitle.split('•').find_map(length),
             subtitle,
             art: art_url(two_row.pointer("/thumbnailRenderer")),
         });
@@ -1136,7 +1164,13 @@ pub(in crate::source) fn parse_card(item: &Value) -> Option<Card> {
     None
 }
 
-/// Reads "2 hr 33 min", which is how the length of an episode is written.
+/// A length in either of the ways YouTube Music writes one.
+fn length(field: &str) -> Option<Duration> {
+    parse_duration(field).or_else(|| spoken_duration(field))
+}
+
+/// Reads "2 hr 33 min", which is how the length of an episode is written, and of
+/// a video too new to have a view count.
 fn spoken_duration(text: &str) -> Option<Duration> {
     let mut words = text.split(|c: char| c == '•' || c.is_whitespace()).filter(|word| !word.is_empty());
     let mut seconds = 0;
@@ -1158,8 +1192,8 @@ fn spoken_duration(text: &str) -> Option<Duration> {
 /// and takes half a minute to do it.
 pub(in crate::source) fn art_url(renderer: Option<&Value>) -> Option<String> {
     /// Longest edge worth fetching, in image pixels. Comfortably above the
-    /// biggest tile a terminal cell grid can draw -- see [`crate::terminal::graphics::art::EDGE`].
-    const WANTED: u64 = crate::terminal::graphics::art::EDGE as u64;
+    /// biggest tile a terminal cell grid can draw -- see [`crate::terminal::graphics::art::SOURCE_EDGE`].
+    const WANTED: u64 = crate::terminal::graphics::art::SOURCE_EDGE;
 
     let mut sizes: Vec<(u64, &str)> = renderer?
         .pointer("/musicThumbnailRenderer/thumbnail/thumbnails")?
@@ -1382,6 +1416,7 @@ fn artist(subtitle: &str) -> Option<&str> {
             && !field.ends_with(" views")
             && !field.ends_with(" plays")
             && !field.ends_with(" songs")
+            && length(field).is_none()
     })
 }
 
@@ -1549,6 +1584,21 @@ mod tests {
         // The subtitle names the type before the artist, and only the artist
         // is part of what plays.
         assert_eq!(card.track().unwrap().label(), "Creep — Radiohead");
+    }
+
+    #[test]
+    fn a_new_video_shows_its_maker_and_not_its_length() {
+        let watch = serde_json::json!({ "watchEndpoint": { "videoId": "newVideo123" } });
+        let read = |subtitle: &str| {
+            parse_card(&card("Ya Leil", subtitle, watch.clone())).unwrap()
+        };
+        let new = read("5 min 46 sec • HilalDeep");
+        assert_eq!((new.type_name(), new.detail().as_str()), ("Video", "HilalDeep"));
+        assert_eq!(new.duration, Some(Duration::from_secs(346)));
+        assert_eq!(new.track().unwrap().uploader, "HilalDeep");
+        assert_eq!(read("ZYARA • 825K views").type_name(), "Video");
+        assert_eq!(read("Radiohead • 4:22").type_name(), "Song");
+        assert_eq!(read("Episode • 5d ago • Some Show").type_name(), "Episode");
     }
 
     #[test]
@@ -2341,18 +2391,18 @@ mod tests {
         let shelves = fetch_personalised(&http, &cookies)
             .expect("home should answer")
             .unwrap_or_else(|| fetch_public(&http).expect("public home should answer"));
-        let requests: Vec<(String, String, u32)> = shelves
+        let requests: Vec<(String, String)> = shelves
             .iter()
             .take(3)
             .flat_map(|shelf| shelf.cards.iter().take(4))
-            .filter_map(|card| Some((card.art_key().to_string(), card.art.as_ref()?.clone(), crate::terminal::graphics::art::EDGE)))
+            .filter_map(|card| Some((card.art_key().to_string(), card.art.as_ref()?.clone())))
             .collect();
 
         let fetcher = cover::ArtFetcher::new().expect("art fetcher should build");
         let start = Instant::now();
         let total = requests.len();
         let mut loaded = 0;
-        fetcher.fetch_many(requests, |_, _, art| {
+        fetcher.fetch_many(requests, |_, art| {
             loaded += usize::from(art.is_some());
             true
         });

@@ -198,7 +198,6 @@ impl App {
         self.home_card = 0;
         self.home_top = 0;
         self.art = ArtCache::default();
-        self.sync_art_resolution(self.cover_edge());
     }
 
 

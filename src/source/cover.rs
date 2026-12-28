@@ -26,20 +26,9 @@ use anyhow::{Context, Result, bail};
 use futures_util::stream::{self, StreamExt};
 use jpeg_decoder::PixelFormat;
 
-/// Longest edge kept after downscaling, in image pixels.
-///
-/// Set to keep everything in YouTube's largest square sleeve. The largest
-/// thumbnail is 1280x720: album art arrives pillarboxed inside it, while a
-/// full-bleed video frame is centre-cropped. Both therefore retain a 720x720
-/// square before the renderer says how large its pane is.
-///
-/// The cost is honest and worth naming: a 720x720 cover is 1.5 MB of RGB,
-/// resident only while a track is playing and real images are selected. Cell
-/// renderers keep at most [`CELL_EDGE`] instead, including after a mode switch.
-pub const MAX_EDGE: u32 = 1280;
-
-/// Text and half-block renderers only sample a small number of source pixels.
-pub const CELL_EDGE: u32 = 128;
+/// Longest edge kept of the player's cover, in image pixels. It is drawn as
+/// text, which samples only a small number of them.
+pub const EDGE: u32 = 128;
 
 /// Ceiling on the response body. A 1280x720 thumbnail runs 60-90 KB; anything
 /// wildly past that is not one, and buffering it would undo the point.
@@ -65,6 +54,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// Card tiles are requested in a burst and are never worth holding the whole
 /// visible page behind one slow CDN edge.
 const ART_TIMEOUT: Duration = Duration::from_secs(5);
+use crate::terminal::graphics::art::EDGE as ART_EDGE;
 const ART_CONCURRENCY: usize = 4;
 
 /// Thumbnail names to try, largest first.
@@ -138,14 +128,8 @@ impl Cover {
         rgba
     }
 
-    /// Resamples to an exact pixel size for the sixel renderer, which needs the
-    /// image at whatever size the pane works out to rather than at the size it
-    /// happened to be stored.
-    ///
-    /// Bilinear: the target is usually within a factor of two of the stored
-    /// size, where nearest-neighbour stair-steps every edge and a box filter
-    /// blurs the upscales.
-    pub fn resample(&self, width: u32, height: u32) -> Vec<u8> {
+    /// Resamples to an exact pixel size, with bilinear interpolation.
+    fn resample(&self, width: u32, height: u32) -> Vec<u8> {
         let mut out = Vec::with_capacity((width * height * 3) as usize);
         for y in 0..height {
             let (y0, y1, fy) = map(y, height, self.height);
@@ -285,8 +269,7 @@ pub fn fetch_cancellable(
     edge: u32,
     cancel: Option<&super::http::Cancellation>,
 ) -> Result<(Cover, Option<String>)> {
-    let sizes = if edge <= CELL_EDGE { CELL_SIZES } else { SIZES };
-    fetch_preferred(video_id, artwork_url, sizes, cancel, |url, timeout| {
+    fetch_preferred(video_id, artwork_url, CELL_SIZES, cancel, |url, timeout| {
         get(&sized_art_url(url, edge), timeout, cancel).and_then(|body| decode(&body, edge))
     })
 }
@@ -410,21 +393,21 @@ impl ArtFetcher {
     /// Fetches one visible batch concurrently on the shared connection pool.
     pub fn fetch_many(
         &self,
-        requests: Vec<(String, String, u32)>,
-        mut receive: impl FnMut(String, u32, Option<Cover>) -> bool,
+        requests: Vec<(String, String)>,
+        mut receive: impl FnMut(String, Option<Cover>) -> bool,
     ) {
         self.runtime.block_on(async {
             let mut fetches = stream::iter(requests)
-                .map(|(key, url, edge)| async move {
-                    let art = read(&self.client, &sized_art_url(&url, edge), ART_TIMEOUT)
+                .map(|(key, url)| async move {
+                    let art = read(&self.client, &sized_art_url(&url, ART_EDGE), ART_TIMEOUT)
                         .await
                         .ok()
-                        .and_then(|body| decode(&body, edge).ok());
-                    (key, edge, art)
+                        .and_then(|body| decode(&body, ART_EDGE).ok());
+                    (key, art)
                 })
                 .buffer_unordered(ART_CONCURRENCY);
-            while let Some((key, edge, art)) = fetches.next().await {
-                if !receive(key, edge, art) {
+            while let Some((key, art)) = fetches.next().await {
+                if !receive(key, art) {
                     break;
                 }
             }
@@ -466,10 +449,7 @@ async fn read(client: &reqwest::Client, url: &str, timeout: Duration) -> Result<
 /// composition; rectangular video thumbnails have their padding removed and
 /// are centre-cropped to a square.
 ///
-/// `edge` is a parameter rather than [`MAX_EDGE`] because the two callers want
-/// different pictures from the same code: the cover pane wants every pixel
-/// YouTube has, and a card tile drawn thirty pixels across wants a fraction of
-/// one -- see [`crate::terminal::graphics::art::EDGE`].
+/// The player's cover and the smaller card tiles ask for different sizes.
 pub(super) fn download_jpeg(id: &str, artwork: Option<&str>) -> Option<Vec<u8>> {
     let mut bytes = None;
     fetch_preferred(id, artwork, SIZES, None, |url, timeout| {
@@ -677,6 +657,8 @@ fn shrink(width: u32, height: u32, src: &[u8], edge: u32) -> Cover {
 mod tests {
     use super::*;
 
+    const MAX_EDGE: u32 = 1280;
+
     /// A 2x2 image of solid quadrant colours, as raw RGB.
     fn quad() -> Vec<u8> {
         vec![
@@ -717,7 +699,7 @@ mod tests {
     fn resample_hits_the_requested_size() {
         let cover = Cover::solid(100, 50);
         assert_eq!(cover.resample(37, 91).len(), 37 * 91 * 3);
-        // Upscale and downscale alike: the sixel pane asks for both.
+        // Upscale and downscale alike.
         assert_eq!(cover.resample(400, 200).len(), 400 * 200 * 3);
         assert_eq!(cover.resample(1, 1), vec![128, 128, 128]);
     }
@@ -981,7 +963,7 @@ mod tests {
     #[test]
     fn cell_artwork_requests_smaller_google_images_and_preserves_opaque_urls() {
         let original = "https://lh3.googleusercontent.com/sleeve=w544-h544-l90-rj?token=keep";
-        assert_eq!(sized_art_url(original, CELL_EDGE),
+        assert_eq!(sized_art_url(original, EDGE),
             "https://lh3.googleusercontent.com/sleeve=w128-h128-l90-rj?token=keep");
         assert_eq!(sized_art_url(original, MAX_EDGE), original);
         assert_eq!(sized_art_url("https://yt3.ggpht.com/sleeve=w256-h256-c-k", 64),
@@ -993,7 +975,7 @@ mod tests {
             "https://lh3.googleusercontent.com/sleeve=w60-h60-l90-rj",
             "https://lh3.googleusercontent.com/sleeve=unrecognised-format",
         ] {
-            assert_eq!(sized_art_url(original, CELL_EDGE), original);
+            assert_eq!(sized_art_url(original, EDGE), original);
         }
     }
 
@@ -1003,7 +985,7 @@ mod tests {
         let (_, source) = fetch_preferred("song", None, CELL_SIZES, None, |address, _| {
             requested.push(address.to_string());
             if address.ends_with("hqdefault.jpg") { bail!("missing thumbnail"); }
-            Ok(Cover::solid(CELL_EDGE, CELL_EDGE))
+            Ok(Cover::solid(EDGE, EDGE))
         }).unwrap();
         assert_eq!(requested, [url("song", "hqdefault"), url("song", "mqdefault")]);
         assert!(source.is_none());
@@ -1013,8 +995,8 @@ mod tests {
     fn cell_cover_releases_large_pixel_storage_and_keeps_its_accent() {
         let mut cover = Cover::from_rgb(720, 720, [180, 40, 70].repeat(720 * 720));
         let accent = cover.accent;
-        cover.shrink(CELL_EDGE);
-        assert_eq!((cover.width, cover.height), (CELL_EDGE, CELL_EDGE));
+        cover.shrink(EDGE);
+        assert_eq!((cover.width, cover.height), (EDGE, EDGE));
         assert_eq!(cover.rgb.len(), 128 * 128 * 3);
         assert_eq!(cover.rgb.capacity(), cover.rgb.len());
         assert_eq!(cover.accent, accent);

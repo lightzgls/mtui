@@ -6,15 +6,14 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, CardShape, ImageSource, MouseAction, PlannedImage};
-use crate::terminal::graphics::Graphics;
+use crate::app::{App, CardShape, MouseAction};
 use crate::player::{PlayState, Snapshot};
 use crate::source::cover::Cover;
 use crate::source::catalog::home::Shelf;
 use crate::ui::{MIN_HOME_WIDTH, paging, shell};
 use crate::ui::cards::{
-    NO_ART, ShelfCursor, ShelfLayout, Tiles, card_size, heading_line, plan_tile_image, render_home_card,
-    render_tile_blocks, shelf_height, shelf_layouts,
+    NO_ART, ShelfCursor, ShelfLayout, Tiles, card_size, heading_line, render_home_card,
+    render_tile, shelf_height, shelf_layouts,
 };
 use crate::ui::mouse::{MouseMap, MouseTarget};
 use crate::ui::text::{marquee, truncate};
@@ -239,11 +238,6 @@ pub(in crate::ui) fn render_home(frame: &mut Frame, app: &mut App, area: Rect, m
     // are on screen falls out of laying them out, and deriving it twice is two
     // chances for the pictures and the cards to disagree about what is visible.
     let mut wanted = Vec::new();
-    let tile_images = if app.protocol_images() && !app.overlay.is_open() && app.menu().is_none() {
-        Some((&mut app.images, app.graphics))
-    } else {
-        None
-    };
     render_feed(
         frame,
         &app.home,
@@ -254,7 +248,6 @@ pub(in crate::ui) fn render_home(frame: &mut Frame, app: &mut App, area: Rect, m
             shape: CardShape::Text,
             art: &app.art,
             wanted: &mut wanted,
-            images: tile_images,
         },
     );
     app.want_art(wanted);
@@ -348,7 +341,6 @@ pub(in crate::ui) fn render_hero(
     frame: &mut Frame,
     hero: &Hero,
     area: Rect,
-    images: Option<(&mut Vec<PlannedImage>, Graphics)>,
 ) {
     let accent = hero.art.map_or(NO_ART, |cover| cover.accent);
     let accent = Color::Rgb(accent.0, accent.1, accent.2);
@@ -367,13 +359,7 @@ pub(in crate::ui) fn render_hero(
         width: cols,
         ..inner
     };
-    let planned = hero.art.is_some()
-        && images.is_some_and(|(images, graphics)| {
-            plan_tile_image(frame, ImageSource::Playing, art_area, images, graphics)
-        });
-    if !planned {
-        render_tile_blocks(frame, hero.art, art_area);
-    }
+    render_tile(frame, hero.art, art_area);
 
     let text = Rect {
         x: inner.x + cols + 1,

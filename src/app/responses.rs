@@ -195,28 +195,21 @@ impl App {
                     now.comments = panel(*comments);
                 }
             }
-            Response::Art { key, art, edge } => {
-                if edge >= self.art.edge() {
-                    self.invalidate_artwork(super::ImageSource::Card(key.clone()));
-                    self.art.store(key, art);
-                }
-            }
-            Response::Cover { id, mut art, artwork_url, edge } => {
+            Response::Art { key, art } => self.art.store(key, art),
+            Response::Cover { id, art, artwork_url } => {
                 // Stale unless it is still the track we asked about.
-                if self.cover_id.as_deref() == Some(id.as_str()) && edge >= self.cover_edge() {
+                if self.cover_id.as_deref() == Some(id.as_str()) {
                     // The terminal may fall back to video pixels if its fetch
                     // fails. Discord keeps the native Music metadata URL and
                     // can load it independently of the terminal's image worker.
                     if artwork_url.is_some() && let Some(now) = self.for_track(&id) {
                         now.artwork_url = artwork_url;
                     }
-                    if let Some(cover) = art.as_mut() { cover.shrink(self.cover_edge()); }
                     self.cover = art;
                     #[cfg(windows)]
                     if let Some(now) = self.for_track(&id) {
                         now.media_artwork_deadline = None;
                     }
-                    self.invalidate_artwork(super::ImageSource::Playing);
                 }
             }
         }

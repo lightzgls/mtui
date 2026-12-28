@@ -17,10 +17,8 @@ separate measurements from rendering.
 
 ## Artwork memory
 
-Cell and ASCII player covers retain at most 128×128 RGB pixels (48 KiB).
-Kitty/SIXEL player images keep up to the existing 1280-pixel edge. Card artwork
-uses a 64-pixel edge in terminal-cell mode and 256 pixels with Kitty/SIXEL;
-the existing 128-entry, 8 MiB pixel budget still applies. At 64×64, 128 card
+Player covers retain at most 128×128 RGB pixels (48 KiB). Card artwork uses a
+64-pixel edge and keeps at most 128 entries. At 64×64, 128 card
 bitmaps occupy at most 1.5 MiB of RGB data.
 
 Switching to cells immediately shrinks cached bitmaps. Switching to real images

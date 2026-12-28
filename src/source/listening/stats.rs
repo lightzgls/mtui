@@ -87,12 +87,12 @@ impl Reporter {
         let request = authenticated(self.http.client().post(PLAYER_URL), cookies, identity).body(
             serde_json::to_vec(&tracking_body(&report.video_id, identity))?,
         );
-        let (status, raw) = send(&self.http, request)?;
+        let (status, page) = self.http.read_page(request, &[]).map_err(private)?;
         if status == 401 { let _ = crate::session::rejected(cookies); }
         if status != 200 {
             bail!("Music refused the reporting player request: HTTP {status}");
         }
-        let json: Value = serde_json::from_slice(&raw)?;
+        let json = page?;
         if !authenticated_player(&json) {
             if crate::source::youtube::account::logged_in(&json) == Some(false) { let _ = crate::session::rejected(cookies); }
             bail!("Music reporting session has expired; sign in again");
@@ -134,16 +134,17 @@ impl Reporter {
         let identity = self.identity.as_ref().expect("identity was refreshed");
         let body =
             serde_json::json!({ "context": context(identity), "browseId": "FEmusic_history" });
-        let (status, raw) = send(
-            &self.http,
+        let (status, page) = self.http.read_page(
             authenticated(self.http.client().post(BROWSE_URL), cookies, identity)
                 .body(serde_json::to_vec(&body)?),
-        )?;
+            // This page lists every recent song and is read after each one played.
+            &["menu", "overlay", "thumbnail", "flexColumns"],
+        ).map_err(private)?;
         if status != 200 {
             if status == 401 { let _ = crate::session::rejected(cookies); }
             bail!("Music history verification failed: HTTP {status}");
         }
-        let json: Value = serde_json::from_slice(&raw)?;
+        let json = page?;
         if crate::source::youtube::account::logged_in(&json) == Some(false) {
             let _ = crate::session::rejected(cookies);
         }
@@ -237,11 +238,14 @@ fn authenticated(
 }
 /// Never include signed URLs in diagnostics.
 fn send(http: &Http, request: reqwest::RequestBuilder) -> Result<(u16, Vec<u8>)> {
-    http.send(request)
-        .map_err(|error| match error.downcast::<reqwest::Error>() {
-            Ok(error) => error.without_url().into(),
-            Err(error) => error,
-        })
+    http.send(request).map_err(private)
+}
+/// Reporting addresses identify the listen, so they stay out of messages.
+fn private(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast::<reqwest::Error>() {
+        Ok(error) => error.without_url().into(),
+        Err(error) => error,
+    }
 }
 fn authenticated_player(json: &Value) -> bool {
     json.pointer("/responseContext/serviceTrackingParams")

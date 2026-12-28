@@ -4,15 +4,12 @@ Probe the real Windows console helper without opening an account or audio device
 #>
 [CmdletBinding()]
 param(
-    [string]$Exe = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target/release/mtui.exe'),
-    [switch]$ExpectSixel
+    [string]$Exe = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target/release/mtui.exe')
 )
 $ErrorActionPreference = 'Stop'
 $taskExe = (Resolve-Path -LiteralPath $Exe).Path
 $taskOldTerminal = [Environment]::GetEnvironmentVariable('MTUI_TERMINAL', 'Process')
-$taskOldGraphics = [Environment]::GetEnvironmentVariable('MTUI_GRAPHICS', 'Process')
 try {
-    [Environment]::SetEnvironmentVariable('MTUI_GRAPHICS', $null, 'Process')
     foreach ($taskMode in @('windows-terminal', 'native')) {
         $taskValue = $taskMode
         [Environment]::SetEnvironmentVariable('MTUI_TERMINAL', $taskValue, 'Process')
@@ -22,12 +19,8 @@ try {
         if ($taskResult.cell_width -le 0 -or $taskResult.cell_height -le 0) {
             throw "Invalid cell size: $taskJson"
         }
-        if ($ExpectSixel -and $taskMode -eq 'windows-terminal' -and -not $taskResult.sixel) {
-            throw "Windows Terminal did not report SIXEL: $taskJson"
-        }
         Write-Output "$taskMode : $taskJson"
     }
 } finally {
     [Environment]::SetEnvironmentVariable('MTUI_TERMINAL', $taskOldTerminal, 'Process')
-    [Environment]::SetEnvironmentVariable('MTUI_GRAPHICS', $taskOldGraphics, 'Process')
 }

@@ -94,7 +94,6 @@ pub enum Request {
     Cover {
         id: String,
         artwork_url: Option<String>,
-        edge: u32,
     },
     /// Artwork for one card of the landing page.
     ///
@@ -109,7 +108,6 @@ pub enum Request {
     Art {
         key: String,
         url: String,
-        edge: u32,
     },
     /// Home from the best session available. The worker tries the personalized
     /// route first and falls back to the public route sequentially, avoiding a
@@ -317,7 +315,6 @@ pub enum Response {
     Cover {
         id: String,
         art: Option<Cover>,
-        edge: u32,
         /// Native Music URL only if that image loaded successfully.
         artwork_url: Option<String>,
     },
@@ -327,7 +324,6 @@ pub enum Response {
     Art {
         key: String,
         art: Option<Cover>,
-        edge: u32,
     },
 }
 
@@ -1147,8 +1143,8 @@ pub(super) fn lyrics(
 
 fn run_covers(rx: Arc<Inbox>, tx: Sender<Response>) {
     while let Some(work) = rx.recv() {
-        let (id, artwork_url, edge) = match work.request {
-            Request::Cover { id, artwork_url, edge } => (id, artwork_url, edge),
+        let (id, artwork_url) = match work.request {
+            Request::Cover { id, artwork_url } => (id, artwork_url),
             Request::Shutdown => break,
             // Routed elsewhere by `send`; reaching here would mean that routing
             // and this match had drifted apart. Skipped rather than taken as a
@@ -1165,11 +1161,11 @@ fn run_covers(rx: Arc<Inbox>, tx: Sender<Response>) {
         // what is playing, and a missing picture is not worth replacing that
         // with an error the user can do nothing about. The UI renders no cover
         // pane and says nothing.
-        let (art, artwork_url) = match cover::fetch_cancellable(&id, artwork_url.as_deref(), edge, work.cancel.as_ref()) {
+        let (art, artwork_url) = match cover::fetch_cancellable(&id, artwork_url.as_deref(), cover::EDGE, work.cancel.as_ref()) {
             Ok((art, url)) => (Some(art), url),
             Err(_) => (None, None),
         };
-        let response = Response::Cover { id, art, artwork_url, edge };
+        let response = Response::Cover { id, art, artwork_url };
         if work.cancel.is_some_and(|cancel| !cancel.active()) { continue; }
         if tx.send(response).is_err() {
             break;
@@ -1199,7 +1195,7 @@ fn run_art(rx: &Arc<Inbox>, tx: &Sender<Response>) {
     while let Some(work) = rx.recv() {
         let mut batch = Vec::new();
         match work.request {
-            Request::Art { key, url, edge } => batch.push((key, url, edge)),
+            Request::Art { key, url } => batch.push((key, url)),
             Request::Shutdown => break,
             other => {
                 debug_assert!(false, "{} was routed to the art thread", name(&other));
@@ -1212,7 +1208,7 @@ fn run_art(rx: &Arc<Inbox>, tx: &Sender<Response>) {
         let mut shutting_down = false;
         while batch.len() < 4 {
             match rx.try_recv().map(|work|work.request) {
-                Some(Request::Art { key, url, edge }) => batch.push((key, url, edge)),
+                Some(Request::Art { key, url }) => batch.push((key, url)),
                 Some(Request::Shutdown) => {
                     shutting_down = true;
                     break;
@@ -1223,12 +1219,12 @@ fn run_art(rx: &Arc<Inbox>, tx: &Sender<Response>) {
         }
 
         match fetcher.as_ref() {
-            Ok(fetcher) => fetcher.fetch_many(batch, |key, edge, art| {
-                tx.send(Response::Art { key, art, edge }).is_ok()
+            Ok(fetcher) => fetcher.fetch_many(batch, |key, art| {
+                tx.send(Response::Art { key, art }).is_ok()
             }),
             Err(_) => {
-                for (key, _, edge) in batch {
-                    if tx.send(Response::Art { key, art: None, edge }).is_err() {
+                for (key, _) in batch {
+                    if tx.send(Response::Art { key, art: None }).is_err() {
                         return;
                     }
                 }

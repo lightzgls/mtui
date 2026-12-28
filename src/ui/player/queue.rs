@@ -9,7 +9,7 @@ use ratatui::widgets::Paragraph;
 use crate::app::{ArtistCreditSource, MouseAction, NowPlaying, Tab};
 use crate::source::Track;
 use crate::ui::mouse::{MouseMap, MouseTarget};
-use crate::ui::palette::highlight;
+use crate::ui::palette::{row_detail, row_edge, row_title};
 use crate::ui::text::{cell, display_width, focused_cell, truncate};
 
 use super::message;
@@ -89,7 +89,7 @@ pub(super) fn register_targets(mouse: &mut MouseMap, now: &NowPlaying, area: Rec
 }
 
 /// The source heading stays fixed while selection scrolls through queue items.
-pub(in crate::ui) fn render(frame: &mut Frame, now: &NowPlaying, area: Rect, accent: Color) -> usize {
+pub(in crate::ui) fn render(frame: &mut Frame, now: &NowPlaying, area: Rect, accent: Color, live: bool) -> usize {
     if now.queue.is_empty() {
         message(frame, "loading the queue ...", area);
         return 0;
@@ -116,6 +116,7 @@ pub(in crate::ui) fn render(frame: &mut Frame, now: &NowPlaying, area: Rect, acc
                 track,
                 index == cursor,
                 Some(index) == now.playing,
+                live,
                 width,
                 columns,
                 accent,
@@ -162,48 +163,39 @@ pub(in crate::ui) fn line(
     width: usize,
     accent: Color,
 ) -> Line<'static> {
-    row_line(track, selected, playing, width, Columns::new(width, std::slice::from_ref(track)), accent)
+    row_line(track, selected, playing, false, width, Columns::new(width, std::slice::from_ref(track)), accent)
 }
 
 fn row_line(
     track: &Track,
     selected: bool,
     playing: bool,
+    live: bool,
     width: usize,
     columns: Columns,
     accent: Color,
 ) -> Line<'static> {
-    let style = if selected {
-        highlight(accent)
-    } else if playing {
-        Style::default().fg(accent).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-    };
-    let dim = |colour: Color| {
-        if selected {
-            style
-        } else {
-            Style::default().fg(colour)
-        }
-    };
+    if width == 0 {
+        return Line::default();
+    }
+    let style = row_title(selected, playing, accent);
+    let dim = |colour: Color| row_detail(selected, colour);
     let symbols = crate::terminal::navigation::current();
     let marker = if playing { symbols.play() } else {
         symbols.nerd_or(crate::terminal::navigation::Icon::Forward, "›")
     };
-    let duration = track.duration_str();
+    // Only the player knows that a stream is live.
+    let duration = if playing && live { "LIVE".to_owned() } else { track.duration_str() };
     if columns.title < 8 {
-        return Line::from(Span::styled(
-            truncate(
-                &format!(" {marker} {}", track.title),
-                width,
-            ),
-            style,
-        ));
+        return Line::from(vec![
+            row_edge(selected, accent),
+            Span::styled(truncate(&format!("{marker} {}", track.title), width - 1), style),
+        ]);
     }
     let mut spans = vec![
+        row_edge(selected, accent),
         Span::styled(
-            format!(" {marker} "),
+            format!("{marker} "),
             if playing { style } else { dim(Color::DarkGray) },
         ),
         Span::styled(focused_cell(&track.title, columns.title, selected), style),
@@ -297,7 +289,7 @@ mod tests {
                 let mut mouse = MouseMap::default();
                 terminal
                     .draw(|frame| {
-                        render(frame, &now, area, Color::Cyan);
+                        render(frame, &now, area, Color::Cyan, false);
                         register_targets(&mut mouse, &now, area);
                     })
                     .unwrap();
@@ -383,7 +375,7 @@ mod tests {
             now.cursor[Tab::UpNext.index()] = index;
             let mut mouse = MouseMap::default();
             terminal.draw(|frame| {
-                render(frame, &now, area, Color::Cyan);
+                render(frame, &now, area, Color::Cyan, false);
                 register_targets(&mut mouse, &now, area);
             }).unwrap();
             let buffer = terminal.backend().buffer();

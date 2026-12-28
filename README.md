@@ -4,14 +4,14 @@
 
 A lightweight YouTube Music player with cover art, lyrics, playlists, and controls you can click. Free and open source, built with Rust, with prebuilt Windows and Linux downloads. macOS builds from source.
 
-**[Download v0.13.1 for Windows](https://github.com/lightzgls/mtui/releases/tag/v0.13.1)** · [Install on Linux](#install) · [See it in action](#preview) · [Usage guide](docs/usage.md) · [Report an issue](https://github.com/lightzgls/mtui/issues)
+**[Download v0.13.2 for Windows](https://github.com/lightzgls/mtui/releases/tag/v0.13.2)** · [Install on Linux](#install) · [See it in action](#preview) · [Usage guide](docs/usage.md) · [Report an issue](https://github.com/lightzgls/mtui/issues)
 
 [![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Flightzgls%2Fmtui%2Fdownload-stats%2Fbadge.json)](https://github.com/lightzgls/mtui/tree/download-stats) [![Repository views](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Flightzgls%2Fmtui%2Fdownload-stats%2Fviews-badge.json)](https://github.com/lightzgls/mtui/tree/download-stats)
 
 ![MTUI playing music in a terminal, with pixel cover art, a queue, lyrics, and playback controls](assets/previews/v0.12.1/player.png)
 
 > [!NOTE]
-> **This page describes MTUI v0.13.1, which is still a pre-release.** The latest full release is [v0.11.11](https://github.com/lightzgls/mtui/releases/tag/v0.11.11). It cannot save songs, has no Offline library, fixed colors, or automatic updates, and needs yt-dlp and more memory.
+> **This page describes MTUI v0.13.2, which is still a pre-release.** The latest full release is [v0.11.11](https://github.com/lightzgls/mtui/releases/tag/v0.11.11). It cannot save songs, has no Offline library, fixed colors, or automatic updates, and needs yt-dlp and more memory.
 
 - **Mouse or keyboard.** Click to select a song, double-click or press Enter to play, and drag to seek or reorder upcoming songs.
 - **More than a track list.** Browse Home, build a queue, and follow lyrics alongside cover art that sets the player's colors.
@@ -66,12 +66,12 @@ A lightweight YouTube Music player with cover art, lyrics, playlists, and contro
 
 ## Install
 
-**Windows**: download **MTUI-0.13.1-Setup-x64.exe** from the [v0.13.1 release](https://github.com/lightzgls/mtui/releases/tag/v0.13.1). The Windows installer requires no administrator permission. A single portable executable is also available.
+**Windows**: download **MTUI-0.13.2-Setup-x64.exe** from the [v0.13.2 release](https://github.com/lightzgls/mtui/releases/tag/v0.13.2). The Windows installer requires no administrator permission. A single portable executable is also available.
 
 **Linux (x64)**: run the installer as your normal user:
 
 ```sh
-curl -fsSL https://github.com/lightzgls/mtui/releases/download/v0.13.1/install.sh | bash -s -- --version 0.13.1
+curl -fsSL https://github.com/lightzgls/mtui/releases/download/v0.13.2/install.sh | bash -s -- --version 0.13.2
 ```
 
 **Prefer the latest full release?** Get [v0.11.11](https://github.com/lightzgls/mtui/releases/tag/v0.11.11) for Windows, or run this on Linux:

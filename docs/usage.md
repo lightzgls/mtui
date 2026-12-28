@@ -24,9 +24,9 @@ by macOS.
 
 ### Installation
 
-> **Note:** this guide describes MTUI v0.13.1, a pre-release. The links and
+> **Note:** this guide describes MTUI v0.13.2, a pre-release. The links and
 > commands below install the latest full release, v0.11.11, which does not have
-> everything described here. To install v0.13.1, follow the
+> everything described here. To install v0.13.2, follow the
 > [README](../README.md#install).
 
 **Windows** — download and run `MTUI-<version>-Setup-x64.exe` from the
@@ -89,7 +89,7 @@ less install.sh
 bash install.sh
 ```
 
-Options: `bash install.sh --version 0.13.1` installs exactly that version, which
+Options: `bash install.sh --version 0.13.2` installs exactly that version, which
 is also how to get a pre-release;
 `--yes` accepts package-manager confirmations, including Arch system updates;
 `--skip-deps` only works when
@@ -149,7 +149,7 @@ mtui
 APT installs any missing runtime libraries, including WebKitGTK for sign-in.
 The package also adds a terminal launcher to your desktop's application menu.
 Upgrade by installing the newer `.deb` the same way, then restart MTUI.
-The v0.13.1 package has Debian version `0.13.1-1`, which upgrades earlier
+The v0.13.2 package has Debian version `0.13.2-1`, which upgrades earlier
 MTUI packages.
 Run `mtui-uninstall` to remove the package and all local MTUI data. Using
 `sudo apt remove mtui` alone removes the package while leaving user data.
@@ -267,13 +267,13 @@ Loading failures preserve previously loaded items and offer a retry. The account
 name and playback controls remain visible while browsing.
 
 While a track is loaded, Home, Search, Library, and Artist keep a Now Playing
-column on the right with artwork, track information, and Queue / Lyrics /
-Related / Comments tabs. Pausing keeps the column visible; Stop removes it
-and returns its width to the page. Click **Expand >** to open Now Playing;
-Esc returns to the previous page. Sidebar clicks and scrolling leave the
-browsing page and any unfinished search in place.
+column in a thin frame on the right, with the artwork, track information, and
+Queue / Lyrics / Related / Comments tabs. Pausing keeps the column visible;
+Stop removes it and returns its width to the page. Click **Open player** to open
+Now Playing; Esc returns to the previous page. Sidebar clicks and scrolling
+leave the browsing page and any unfinished search in place.
 Starting a song while browsing updates the sidebar. Open the expanded player
-with **Expand >** or `P` to keep the larger view while changing tracks.
+with **Open player** or `P` to keep the larger view while changing tracks.
 
 Now Playing places the cover on the left and Queue / Related / Comments above
 Lyrics on the right. Each region scrolls independently; lyrics remain visible
@@ -282,16 +282,25 @@ narrow windows move the track header above them. Progress and playback controls
 stay at the bottom on every page. The cover supplies a muted solid background,
 matching surfaces, and an accent throughout the app.
 
-Drag the sidebar's left border to change its width, or the line above its tabs
-to resize the artwork. In Now Playing, drag between the cover and panels or
-along the Lyrics heading. MTUI remembers these sizes and
-limits dragging when the terminal is too small. To restore the original sizes,
-open **Settings → Appearance → Panel sizes** and press Enter.
+To resize the sections, drag the lines between them. A line lights up when you
+point at it, and shows which way it moves. The left edge of the sidebar changes
+its width, and the line below its tabs resizes the artwork. In Now Playing, drag
+the line left of the panels or the one below **Lyrics**. MTUI remembers these
+sizes and limits dragging when the terminal is too small. To restore the
+original sizes, open **Settings → Appearance → Panel sizes** and press Enter.
 
 **Colors.** The interface takes its color from the current cover. To keep one
 color instead, open **Settings → Appearance → Colors** and choose Mint, Blue,
-Amber or Neutral. **High contrast** uses a black background and keeps text
-readable whatever the cover looks like. Artwork itself never changes.
+Amber or Neutral. Text stays readable whatever the cover looks like: MTUI
+lightens a word that would be too close to the color behind it. **High
+contrast** goes further, with a black background and brighter text.
+Artwork itself never changes.
+
+**In lists,** the selected row has a gray background and a colored edge. The
+song that is playing has the Playing symbol and a colored title, so you can tell
+the two apart. Cards for that song say **Playing**. Under each card is what it
+is, such as **Song**, **Video** or **Album**, and its length when YouTube Music
+sends one. Search results show the length on the right in the same way.
 
 The active page and panel are highlighted. Normal playback gives about 60% of
 the content width to the artwork, with the track title and artist directly below
@@ -420,6 +429,9 @@ Help remains available when hints are hidden. Hidden hints do not disable keys.
 `Ctrl-L` likes the current song, `Ctrl-Y` opens Share, `Ctrl-A` saves it to a
 playlist, and `Ctrl-O` opens audio-output choices outside text entry and dialogs.
 Album and playlist pages use `a` for Play all, `z` for Shuffle, and `r` to reload.
+
+Albums play and download the album's own recordings, even where YouTube Music
+also has a music video of a song, which can be longer or shorter.
 
 `Ctrl-K` opens the global App Menu. Outside search entry, `.` opens actions for
 the current page or selection. The terminal UI also accepts the mouse: use the
@@ -569,7 +581,6 @@ the selected setting's detail in narrower terminals. Unavailable controls are di
 | Precision volume | Yes | Yes |
 | Colors | Yes | Yes |
 | Cover style | Yes | Yes |
-| Artwork display | Yes, terminal-dependent | Yes, terminal-dependent |
 | Panel sizes | Yes | Yes |
 | Play age-restricted songs | Yes, signed in | Yes, signed in |
 | Discord presence | Yes, Discord must be running | Yes, Discord must be running |
@@ -658,23 +669,13 @@ artwork. After the Music lookup finishes, Discord uses the YouTube video
 thumbnail if no Music artwork is available. The player also falls back to the
 video thumbnail if Music artwork cannot be downloaded or decoded.
 
-**Graphics.** MTUI detects Kitty graphics and Sixel support automatically. The
-Settings panel's **Artwork display** choice can keep automatic detection, force
-Kitty or SIXEL (useful when terminal capabilities are hidden), or use universal
-terminal-cell pixel art. Leave **Automatic** selected for safe fallback on
-terminals such as stock Alacritty that do not support bitmap graphics. Forced
-Kitty and SIXEL modes require a terminal that supports the selected protocol;
-they cannot add graphics support to the terminal itself. **Cover style**
-separately switches the large current-song cover between bitmap/pixel rendering
-and colored ASCII. Artwork is center-cropped
-to a square sleeve. `MTUI_GRAPHICS=blocks`, `MTUI_GRAPHICS=kitty`, and
-`MTUI_GRAPHICS=sixel` remain available as startup overrides for automatic
-detection. MTUI's native Windows window locks font zoom and recalculates artwork
+**Artwork display.** Covers are center-cropped to a square and drawn as colored
+text, two pixels to a character, so they look the same in every terminal and
+keep scrolling and resizing fast. **Cover style** in Settings switches the large
+current-song cover between this and colored ASCII. Kitty and Sixel images were
+removed because sending them made scrolling slow; a saved choice for them is
+ignored. MTUI's native Windows window locks font zoom and recalculates artwork
 geometry when resized or moved between monitors with different scaling.
-
-Both SIXEL and Kitty draw the current-song cover and visible thumbnails across
-Home, search, and artist pages. Unchanged images stay on screen instead of being
-encoded on every frame. No external image viewer or encoder is required.
 
 On Windows, MTUI opens its native console helper by default, as in v0.11.7,
 without launching PowerShell. Choose **Settings → App → Open MTUI with** to
@@ -684,13 +685,13 @@ applies the next time the player window opens. The audio player stays separate, 
 terminal can still move playback to the tray. Set
 `MTUI_TERMINAL=windows-terminal` to opt into the Windows Terminal launcher when
 `wt.exe` is installed. If it is unavailable or fails to start, MTUI falls back
-to the native console. Terminal-reported cell pixels are used for bitmap sizing.
+to the native console. The size of a character reported by the terminal keeps covers square.
 
 To diagnose graphics without signing in, playing audio, or replacing a running
 player, run `mtui.exe --diagnose-graphics | Out-String` in PowerShell. A temporary
-terminal opens, queries SIXEL and cell size, prints a JSON report, and closes.
-The normal application log also records detected graphics and artwork mode each
-time its foreground window opens.
+terminal opens, queries the size of a character, prints a JSON report, and
+closes. The normal application log also records it each time its foreground
+window opens.
 
 **Diagnostics.** MTUI records startup, shutdown, crashes, and subsystem failures
 in `mtui.log` inside the configuration directory. The log rotates at 1 MiB and

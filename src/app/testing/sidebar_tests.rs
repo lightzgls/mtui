@@ -41,6 +41,13 @@ fn locate(mouse: &MouseMap, width: u16, height: u16, action: MouseAction) -> (u1
         .unwrap_or_else(|| panic!("missing {action:?} at {width}x{height}"))
 }
 
+/// The button in the sidebar, as the top bar has one with the same action.
+fn sidebar_button(mouse: &MouseMap, width: u16, height: u16) -> (u16, u16) {
+    (3..height).find_map(|y| (0..width).find_map(|x|
+        (mouse.action_at(x, y) == Some(MouseAction::OpenPlayer)).then_some((x, y))))
+        .unwrap_or_else(|| panic!("no button in the sidebar at {width}x{height}"))
+}
+
 fn event(kind: MouseEventKind, (column, row): (u16, u16)) -> MouseEvent {
     MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }
 }
@@ -105,13 +112,15 @@ fn dragging_each_divider_moves_its_rendered_boundary() {
         (View::Playing, Split::PlayerDetails, 0, 4),
     ] {
         app.view = view;
-        let find = |mouse: &MouseMap| {
+        // The line itself, rather than the free columns beside it.
+        let find = |terminal: &Terminal<TestBackend>, mouse: &MouseMap| {
             (0..36).find_map(|y| (0..120).find_map(|x| {
-                mouse.divider_at(x, y).is_some_and(|(found, _)| found == split).then_some((x, y))
+                (mouse.divider_at(x, y).is_some_and(|(found, _)| found == split)
+                    && terminal.backend().buffer()[(x, y)].symbol() != " ").then_some((x, y))
             })).unwrap()
         };
-        let (_, mouse) = draw(&mut app, 120, 36, "divider-before");
-        let start = find(&mouse);
+        let (terminal, mouse) = draw(&mut app, 120, 36, "divider-before");
+        let start = find(&terminal, &mouse);
         let end = (start.0.saturating_add_signed(dx), start.1.saturating_add_signed(dy));
         for (kind, point) in [
             (MouseEventKind::Down(MouseButton::Left), start),
@@ -120,11 +129,163 @@ fn dragging_each_divider_moves_its_rendered_boundary() {
         ] {
             pointer.handle(&mut app, &mouse, event(kind, point)).unwrap();
         }
-        let (_, mouse) = draw(&mut app, 120, 36, "divider-after");
-        let moved = find(&mouse);
+        let (terminal, mouse) = draw(&mut app, 120, 36, "divider-after");
+        let moved = find(&terminal, &mouse);
         if dx != 0 { assert_eq!(moved.0, end.0, "{split:?}"); }
         if dy != 0 { assert_eq!(moved.1, end.1, "{split:?}"); }
         assert_eq!(app.now.as_ref().unwrap().video_id, "song-0");
+    }
+}
+
+#[test]
+fn every_line_that_can_be_dragged_says_so_under_the_pointer() {
+    use crate::ui::Split;
+    let (mut app, _, _) = setup();
+    let mut pointer = Pointer::default();
+    for (view, split, tab) in [
+        (View::Tracks, Split::SidebarWidth, Tab::UpNext), (View::Tracks, Split::SidebarArtwork, Tab::UpNext),
+        (View::Tracks, Split::SidebarArtwork, Tab::Lyrics), (View::Tracks, Split::SidebarArtwork, Tab::Related),
+        (View::Tracks, Split::SidebarArtwork, Tab::Comments),
+        (View::Playing, Split::PlayerWidth, Tab::UpNext), (View::Playing, Split::PlayerDetails, Tab::UpNext),
+    ] {
+        app.view = view;
+        app.now.as_mut().unwrap().tab = tab;
+        for (width, height) in [(120, 36), (213, 50), (80, 24), (120, 20)] {
+            app.splits.active = None;
+            let (terminal, mouse) = draw(&mut app, width, height, "lines");
+            let line: Vec<_> = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)))
+                .filter(|&(x, y)| mouse.divider_at(x, y).is_some_and(|(found, _)| found == split)).collect();
+            if line.is_empty() {
+                assert!(height < 36, "{split:?} can be dragged at {width}x{height}");
+                continue;
+            }
+            let shown = |terminal: &Terminal<TestBackend>| -> String {
+                line.iter().map(|&at| terminal.backend().buffer()[at].symbol()).collect()
+            };
+            let hint = if matches!(split, Split::SidebarWidth | Split::PlayerWidth) { "↔" } else { "↕ Drag to resize" };
+            let quiet = shown(&terminal);
+            assert!(!quiet.contains(hint), "only a line until it is pointed at");
+            pointer.handle(&mut app, &mouse, event(MouseEventKind::Moved, line[0])).unwrap();
+            let (terminal, mouse) = draw(&mut app, width, height, "line-lit");
+            let lit = shown(&terminal);
+            assert!(lit.contains(hint), "{split:?} at {width}x{height}: {lit}");
+            assert_eq!(lit.matches('━').count(), quiet.matches('━').count(), "it leaves the open tab marked: {lit}");
+            pointer.handle(&mut app, &mouse, event(MouseEventKind::Moved, (0, 0))).unwrap();
+            assert_eq!(app.splits.active, None, "it goes out again");
+        }
+    }
+}
+
+#[test]
+fn the_sidebar_queue_has_room_for_artists() {
+    let (mut app, _, _) = setup();
+    for (width, height, songs) in [(120, 30, 2), (120, 36, 3), (213, 50, 4)] {
+        let (terminal, mouse) = draw(&mut app, width, height, "sidebar-artists");
+        for song in 0..songs {
+            let (x, y) = locate(&mouse, width, height, MouseAction::SelectPageRow(song));
+            let row: String = (x..width).map(|x| terminal.backend().buffer()[(x, y)].symbol()).collect();
+            assert!(row.contains(&app.results[song].uploader), "{width}x{height}: {row}");
+        }
+    }
+}
+
+#[test]
+fn one_frame_holds_the_sidebar_and_one_line_parts_the_player() {
+    let (mut app, _, _) = setup();
+    for view in [View::Home, View::Tracks, View::Library, View::Artist, View::ListeningHistory, View::Playing] {
+        app.view = view;
+        for (width, height) in [(120, 30), (120, 36), (213, 50), (120, 20)] {
+            let (terminal, mouse) = draw(&mut app, width, height, "sections");
+            let buffer = terminal.backend().buffer();
+            let at = format!("{view:?} at {width}x{height}");
+            let all = |symbol: &str| -> Vec<(u16, u16)> {
+                (0..height).flat_map(|y| (0..width).map(move |x| (x, y)))
+                    .filter(|&place| buffer[place].symbol() == symbol).collect()
+            };
+            let text = |y: u16| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+            assert!(text(2).trim().is_empty(), "no line under the top bar, {at}");
+            // In line with the last button of the top bar.
+            let edge = (0..width).rev().find(|&x| mouse.action_at(x, 1).is_some()).unwrap();
+            let sides = all("│");
+            assert!(!sides.is_empty(), "{at}");
+            if view == View::Playing || height == 20 {
+                assert!(all("╭").is_empty() && all("╰").is_empty(), "{at}");
+                assert!(sides.iter().all(|&(x, _)| x == sides[0].0), "a single line, {at}");
+                assert!(sides.windows(2).all(|pair| pair[1].1 == pair[0].1 + 1), "without a break, {at}");
+            } else {
+                let (top, bottom) = (all("╭"), all("╯"));
+                assert_eq!((top.len(), bottom.len(), all("├").len(), all("┤").len()), (1, 1, 1, 1), "{at}");
+                assert_eq!(bottom[0].0, edge, "{at}");
+                assert!(bottom[0].1 < height - 6, "a gap above the footer, {at}");
+                let (left, tabs) = all("├")[0];
+                assert_eq!(left, top[0].0, "{at}");
+                assert!(["Queue", "Lyrics", "Related", "Comments"].iter().all(|name| text(tabs - 1).contains(name)), "{at}");
+                assert!((top[0].1..tabs).any(|y| text(y).contains("NOW PLAYING")), "{at}");
+                assert!((top[0].1..tabs).any(|y| text(y).contains("Open player →")), "{at}");
+            }
+            // The open tab is marked, and on the player page Lyrics is as well.
+            let marks: Vec<u16> = (3..height - 5).filter(|&y| text(y).contains("━━━━━━")).collect();
+            assert_eq!(marks.len(), if view == View::Playing { 2 } else { 1 }, "{at}");
+            let page = buffer[(0, 0)].bg;
+            for y in marks {
+                let start = (sides[0].0..width).find(|&x| buffer[(x, y)].symbol() == "━").unwrap();
+                assert!(["Queue", "Lyrics"].iter().any(|name| text(y - 1).chars().skip(usize::from(start) + 1)
+                    .collect::<String>().starts_with(name)), "under its name, {at}");
+                assert!((start..width).all(|x| buffer[(x, y - 1)].bg == page), "no boxes around the names, {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_sidebar_frame_holds_the_status_the_cover_and_the_title_in_that_order() {
+    let (mut app, driver, _) = setup();
+    app.view = View::Tracks;
+    app.cover = Some(crate::source::cover::Cover::from_rgb(2, 2, [180, 90, 60].repeat(4)));
+    app.now.as_mut().unwrap().album = Some("An album".into());
+    let title = app.now.as_ref().unwrap().title.clone();
+    for (state, status) in [(PlayState::Playing, None), (PlayState::Paused, Some("PAUSED")), (PlayState::Buffering, Some("LOADING…"))] {
+        *driver.snapshot.lock().unwrap() = Snapshot { state, ..Default::default() };
+        for (width, height, artwork) in [(120, 30, None), (120, 36, None), (213, 50, None), (213, 50, Some(700))] {
+            app.splits.layout.sidebar_artwork = artwork;
+            let (terminal, mouse) = draw(&mut app, width, height, "sidebar-order");
+            let buffer = terminal.backend().buffer();
+            let edge = (0..width).find(|&x| buffer[(x, 3)].symbol() == "╭").unwrap();
+            let rows: Vec<String> = (0..height).map(|y| (edge..width).map(|x| buffer[(x, y)].symbol()).collect()).collect();
+            let find = |text: &str, from: u16| -> u16 {
+                (from..height).find(|&y| rows[usize::from(y)].contains(text)).unwrap_or_else(|| panic!("no {text} at {width}x{height}"))
+            };
+            let heading = find("NOW PLAYING", 3);
+            assert_eq!(sidebar_button(&mouse, width, height).1, heading, "the button is on the same row");
+            let cover = find("▀", heading + 1);
+            let below = (cover..height).find(|&y| !rows[usize::from(y)].contains('▀')).unwrap();
+            let name = find(&title, below);
+            assert_eq!(find("An album", below), name + 1);
+            assert!(name > below, "a free row, or the status, above the title");
+            if let Some(status) = status { assert_eq!(find(status, below), name - 1); }
+            assert!(find("├", below) > name + 2, "a free row below it");
+        }
+    }
+}
+
+#[test]
+fn the_sidebar_keeps_its_button_at_every_size() {
+    let (mut app, _, _) = setup();
+    app.view = View::Tracks;
+    app.now.as_mut().unwrap().album = Some("An album".into());
+    for cover in [None, Some((2, 2)), Some((16, 9))] {
+        app.cover = cover.map(|(width, height)| crate::source::cover::Cover::from_rgb(width, height, vec![90; (width * height * 3) as usize]));
+        for size in [None, Some(0), Some(1000)] {
+            (app.splits.layout.sidebar_width, app.splits.layout.sidebar_artwork) = (size, size);
+            for width in [120, 160, 240] {
+                for height in (12..60).step_by(3) {
+                    let (_, mouse) = draw(&mut app, width, height, "sidebar-sizes");
+                    if (0..height).any(|y| (0..width).any(|x| mouse.player_panel_at(x, y).is_some())) {
+                        sidebar_button(&mouse, width, height);
+                    }
+                }
+            }
+        }
     }
 }
 

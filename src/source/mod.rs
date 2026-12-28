@@ -111,10 +111,10 @@ impl Track {
         }
     }
 
-    /// `H:MM:SS` / `M:SS`, or `LIVE` when the duration is unknown.
+    /// `H:MM:SS` / `M:SS`, or nothing when the duration is unknown.
     pub fn duration_str(&self) -> String {
         let Some(duration) = self.duration else {
-            return "LIVE".to_string();
+            return String::new();
         };
         let total = duration.as_secs();
         let (hours, minutes, seconds) = (total / 3600, (total % 3600) / 60, total % 60);

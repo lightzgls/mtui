@@ -9,7 +9,8 @@ use ratatui::widgets::{List, ListItem, Paragraph};
 use crate::app::App;
 use crate::ui::shell;
 use crate::ui::mouse::{MouseMap, MouseTarget};
-use crate::ui::palette::{ambient, highlight};
+use crate::terminal::navigation::current as symbols;
+use crate::ui::palette::{ambient, row_detail, row_edge, row_title};
 use crate::ui::text::{cell, focused_cell};
 
 use super::{browse, search};
@@ -99,27 +100,18 @@ pub(super) fn render_compact_results(frame: &mut Frame, app: &mut App, area: Rec
         .enumerate()
         .map(|(i, track)| {
             let selected = app.offset + i == app.selected;
+            let playing = track.id == app.art.playing;
             let duration = track.duration_str();
 
-            let style = if selected {
-                highlight(accent)
-            } else {
-                Style::default()
-            };
-            // The highlight has to run the full width of the row, so a
-            // selected row keeps one style across every column.
-            let dim = |colour: Color| {
-                if selected {
-                    style
-                } else {
-                    Style::default().fg(colour)
-                }
-            };
+            let style = row_title(selected, playing, accent);
+            // The fill has to run the full width of the row, so every column of
+            // a selected row is drawn on it.
+            let dim = |colour: Color| row_detail(selected, colour);
 
-            let mut spans = vec![Span::styled(
-                format!(" {}", focused_cell(&track.title, title_width, selected)),
-                style,
-            )];
+            let mut spans = vec![
+                if playing { Span::styled(symbols().play(), style) } else { row_edge(selected, accent) },
+                Span::styled(format!(" {}", focused_cell(&track.title, title_width, selected)), style),
+            ];
             if artist_width > 0 {
                 spans.push(Span::styled(
                     cell(&track.uploader, artist_width),
@@ -154,7 +146,7 @@ pub(in crate::ui) fn header_line(title_width: usize, artist_width: usize, album_
         .add_modifier(Modifier::BOLD);
 
     let mut spans = vec![Span::styled(
-        format!(" {}", cell("TITLE", title_width)),
+        format!("  {}", cell("TITLE", title_width)),
         style,
     )];
     if artist_width > 0 {
@@ -179,8 +171,9 @@ pub(in crate::ui) fn header_line(title_width: usize, artist_width: usize, album_
 /// identified without. A zero width means the column is not drawn at all.
 /// Duration is never dropped: it is eight columns and worth them.
 pub(in crate::ui) fn columns(width: usize) -> (usize, usize, usize) {
-    // One leading space, one trailing, plus the duration column.
-    let fixed = DURATION_WIDTH + 2;
+    // A mark and a space before the title, one space at the end, plus the
+    // duration column.
+    let fixed = DURATION_WIDTH + 3;
     let for_metadata = width.saturating_sub(fixed + MIN_TITLE_WIDTH);
 
     let artist = if for_metadata >= ARTIST_WIDTH {

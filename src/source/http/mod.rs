@@ -1,6 +1,7 @@
 //! Shared HTTP transport for YouTube Music metadata endpoints.
 
 pub(crate) mod body;
+pub(in crate::source) mod json;
 #[cfg(test)]
 pub(crate) mod test_http;
 
@@ -80,9 +81,31 @@ impl Http {
             let bytes = crate::source::http::body::read(response, MAX_BODY_BYTES).await?;
             Ok((status, bytes))
         };
+        self.wait(task)
+    }
+
+    /// Reads a page while it arrives, so that neither the reply nor the parts of
+    /// it that nobody needs are ever held whole. `unused` names more of those.
+    ///
+    /// The outer error is the connection's, the inner one the page's: whether
+    /// an unreadable page matters depends on the status.
+    pub(super) fn read_page(&self, request: reqwest::RequestBuilder, unused: &[&str]) -> Result<(u16, Result<serde_json::Value>)> {
+        let response = self.wait(async { Ok(request.send().await?) })?;
+        let status = response.status().as_u16();
+        if response.content_length().is_some_and(|length| length > MAX_BODY_BYTES as u64) {
+            anyhow::bail!("response exceeds the {} KiB limit", MAX_BODY_BYTES / 1024);
+        }
+        let mut body = Arriving { http: self, response, chunk: Default::default(), left: MAX_BODY_BYTES, failure: None };
+        let page = json::read(std::io::BufReader::new(&mut body), unused);
+        match body.failure {
+            Some(failure) => Err(failure),
+            None => Ok((status, page)),
+        }
+    }
+
+    fn wait<T>(&self, task: impl std::future::Future<Output = Result<T>>) -> Result<T> {
         self.runtime.block_on(async {
-            if let Some(cancel) = &self.cancel { cancel.run(task).await }
-            else { task.await }
+            if let Some(cancel) = &self.cancel { cancel.run(task).await } else { task.await }
         })
     }
 
@@ -105,9 +128,36 @@ impl Http {
             }).buffered(2).collect().await;
             Ok(results)
         };
-        self.runtime.block_on(async {
-            if let Some(cancel) = &self.cancel { cancel.run(task).await } else { task.await }
-        })
+        self.wait(task)
+    }
+}
+
+/// The body of a reply, read as it arrives.
+struct Arriving<'a> {
+    http: &'a Http,
+    response: reqwest::Response,
+    chunk: bytes::Bytes,
+    left: usize,
+    /// What ended the body early, kept because a reader can only say that it failed.
+    failure: Option<anyhow::Error>,
+}
+
+impl std::io::Read for Arriving<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        while self.chunk.is_empty() {
+            let next = match self.http.wait(async { Ok(self.response.chunk().await?) }) {
+                Ok(Some(chunk)) if chunk.len() > self.left => Err(anyhow::anyhow!("response exceeds the {} KiB limit", MAX_BODY_BYTES / 1024)),
+                other => other,
+            };
+            match next {
+                Ok(Some(chunk)) => { self.left -= chunk.len(); self.chunk = chunk; }
+                Ok(None) => return Ok(0),
+                Err(failure) => { self.failure = Some(failure); return Err(std::io::ErrorKind::Other.into()); }
+            }
+        }
+        let count = out.len().min(self.chunk.len());
+        out[..count].copy_from_slice(&self.chunk.split_to(count));
+        Ok(count)
     }
 }
 
@@ -151,6 +201,35 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(1));
         change.join().unwrap(); server.join().unwrap();
     }
+    #[test]
+    fn pages_are_read_as_they_arrive_and_keep_the_reason_they_failed() {
+        let reply = |head: &str, body: &str| format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n{body}").into_bytes();
+        let chunked = "Transfer-Encoding: chunked";
+        let generation = Arc::new(AtomicU64::new(0));
+        let mut http = Http::new().unwrap();
+        http.set_cancellation(Some(Cancellation::capture(generation.clone())));
+        let (url, server) = serve(vec![
+            immediate(&reply(&format!("200 OK\r\n{chunked}"), "7\r\n{\"a\":[1\r\n12\r\n,2],\"menu\":{\"x\":1}\r\n1\r\n}\r\n0\r\n\r\n")),
+            immediate(&reply("503 Busy", "<html>")),
+            immediate(&reply("200 OK\r\nContent-Length: 50", "{\"a\":")),
+            immediate(&reply(&format!("200 OK\r\nContent-Length: {}", MAX_BODY_BYTES + 1), "")),
+            (reply("200 OK\r\nContent-Length: 50", "{\"a\":"), Duration::from_secs(2)),
+        ]);
+        let get = || http.read_page(http.client().get(&url), &["menu"]);
+        let (status, page) = get().unwrap();
+        assert_eq!((status, page.unwrap()), (200, serde_json::json!({"a":[1,2]})));
+        let (status, page) = get().unwrap();
+        assert!(status == 503 && page.is_err());
+        assert!(get().unwrap_err().is::<reqwest::Error>(), "a lost connection is not a broken page");
+        assert!(get().unwrap_err().to_string().contains("limit"));
+        let change = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            generation.fetch_add(1, Ordering::SeqCst);
+        });
+        assert!(get().unwrap_err().to_string().contains("superseded"));
+        change.join().unwrap(); server.join().unwrap();
+    }
+
     #[test]
     fn oversized_metadata_is_rejected_before_buffering() {
         let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", MAX_BODY_BYTES + 1);

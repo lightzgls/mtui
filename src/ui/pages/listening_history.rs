@@ -6,13 +6,13 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
     text::Line,
-    widgets::{Block, Paragraph},
+    widgets::Paragraph,
 };
 
 use crate::app::{App, MouseAction};
 use crate::ui::{
     mouse::{MouseMap, MouseTarget},
-    palette::{ambient, highlight},
+    palette::{ambient, row_detail, row_title, select_row},
     shell,
     text::truncate,
 };
@@ -44,7 +44,6 @@ pub(super) fn render_list(frame: &mut Frame, app: &mut App, area: Rect, mouse: &
     }
     let accent = ambient(app);
     let loading = app.page_loading();
-    let use_images = app.protocol_images() && !app.overlay.is_open() && app.menu().is_none();
     let history = &mut app.listening_history;
     let mut heading = format!("Listening history · {}", history.rows.len());
     if area.width >= 53 {
@@ -113,13 +112,13 @@ pub(super) fn render_list(frame: &mut Frame, app: &mut App, area: Rect, mouse: &
             } else {
                 format!("{} · {}", play.title, play.artist)
             };
-            let style = if index == history.selected {
-                highlight(accent)
-            } else {
-                Style::default()
-            };
+            let selected = index == history.selected;
+            if selected {
+                select_row(frame, row);
+            }
             frame.render_widget(
-                Paragraph::new(truncate(&song, row.width as usize)).style(style),
+                Paragraph::new(truncate(&song, row.width as usize))
+                    .style(row_title(selected, play.id == app.art.playing, accent)),
                 row,
             );
             mouse
@@ -147,7 +146,6 @@ pub(super) fn render_list(frame: &mut Frame, app: &mut App, area: Rect, mouse: &
     }
     history.offset = history.offset.clamp(first, history.selected);
     let today = Local::now().date_naive();
-    let mut images = use_images.then_some((&mut app.images, app.graphics));
     let mut wanted = Vec::new();
     let mut y = rows.y;
     let mut previous = None;
@@ -170,17 +168,10 @@ pub(super) fn render_list(frame: &mut Frame, app: &mut App, area: Rect, mouse: &
         previous = date;
         let row = Rect::new(rows.x, y, rows.width, 2);
         let selected = index == history.selected;
-        let style = if selected {
-            highlight(accent)
-        } else {
-            Style::default()
-        };
-        let muted = if selected {
-            style
-        } else {
-            Style::default().fg(Color::Gray)
-        };
-        frame.render_widget(Block::default().style(style), row);
+        let muted = row_detail(selected, Color::Gray);
+        if selected {
+            select_row(frame, row);
+        }
         let thumb = if row.width >= 16 {
             super::browse::square_cols(2, app.graphics).clamp(3, 7)
         } else {
@@ -196,9 +187,7 @@ pub(super) fn render_list(frame: &mut Frame, app: &mut App, area: Rect, mouse: &
                 crate::ui::cards::render_tile(
                     frame,
                     app.art.get(&play.id),
-                    &play.id,
                     tile,
-                    &mut images,
                 );
             }
         }
@@ -206,7 +195,8 @@ pub(super) fn render_list(frame: &mut Frame, app: &mut App, area: Rect, mouse: &
         let meta = if row.width >= 32 { 9 } else { 0 };
         let width = row.right().saturating_sub(x + meta);
         frame.render_widget(
-            Paragraph::new(truncate(&play.title, width as usize)).style(style.bold()),
+            Paragraph::new(truncate(&play.title, width as usize))
+                .style(row_title(selected, play.id == app.art.playing, accent).bold()),
             Rect::new(x, y, width, 1),
         );
         frame.render_widget(

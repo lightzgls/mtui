@@ -583,7 +583,6 @@ impl App {
             page.lyrics = Panel::Empty("No offline lyrics".into());
             self.cover_id = None;
             self.cover = None;
-            self.invalidate_artwork(super::ImageSource::Playing);
             if disk_key.is_some() {
                 page.lyrics = Panel::Loading;
                 self.load_saved_media(track.id.clone());

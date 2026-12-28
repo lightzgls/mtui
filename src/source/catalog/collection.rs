@@ -1,6 +1,6 @@
 //! Authenticated album and playlist pages, scoped to their own track shelves.
 
-use crate::source::{BrowseEndpoint, Track, catalog::home, http::Http};
+use crate::source::{BrowseEndpoint, Track, UNKNOWN_ARTIST, catalog::home, http::Http};
 use crate::runtime::config::Cookies;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -20,6 +20,8 @@ pub struct Details {
     pub truncated: bool,
     /// It lists the episodes of a podcast.
     pub podcast: bool,
+    /// It lists the songs of an album, which share its cover and name.
+    pub album: bool,
     /// Present only for playlists YouTube Music marks editable. Entries align
     /// with the displayed tracks, including repeated video IDs.
     pub editable_entries: Option<Vec<Option<String>>>,
@@ -75,11 +77,55 @@ pub fn fetch(http: &Http, endpoint: &BrowseEndpoint, title: &str, rows: usize) -
     let mut page = parse(&json, title)?;
     if page.details.editable_entries.is_none() || find(&json, "musicPlaylistShelfRenderer").is_some() {
         page.details.more = page_continuation(&json);
-        extend(&mut page, rows, |token| {
-            home::post(http, BROWSE_URL, cookies.as_ref(), serde_json::json!({"continuation":token}))
-        });
     }
+    let recordings = recordings(&json);
+    // One page at a time in memory.
+    drop(json);
+    if let Some(list) = recordings.and_then(|id| home::browse(http, cookies.as_ref(), &id).ok()) {
+        page.use_recordings(&list);
+    }
+    extend(&mut page, rows, |token| {
+        home::post(http, BROWSE_URL, cookies.as_ref(), serde_json::json!({"continuation":token}))
+    });
     Ok(page)
+}
+
+/// The playlist holding the recordings of the album in `json`.
+///
+/// An album's own page links many songs to their music video, which can be
+/// minutes longer or shorter than the recording whose length it shows.
+fn recordings(json: &Value) -> Option<String> {
+    fn album_list(json: &Value) -> Option<&str> {
+        match json {
+            Value::Object(object) => object.get("playlistId").and_then(Value::as_str)
+                .filter(|id| id.starts_with("OLAK5uy_"))
+                .or_else(|| object.values().find_map(album_list)),
+            Value::Array(items) => items.iter().find_map(album_list),
+            _ => None,
+        }
+    }
+    let header = find(json, "musicResponsiveHeaderRenderer").or_else(|| find(json, "musicDetailHeaderRenderer"))?;
+    // A playlist that merely recommends an album has its own shelf.
+    if find(json, "musicPlaylistShelfRenderer").is_some() { return None; }
+    album_list(header).map(|id| format!("VL{id}"))
+}
+
+impl Page {
+    /// Lists the songs in `json` instead, unless some of the album is missing there.
+    fn use_recordings(&mut self, json: &Value) {
+        let mut listed = track_contents(json).map_or_else(Vec::new, |contents| tracks(contents, &self.details.title));
+        let more = page_continuation(json);
+        if listed.is_empty() || listed.len() < self.tracks.len() && more.is_none() { return; }
+        for ((track, _), shown) in listed.iter_mut().zip(&self.tracks) {
+            if track.uploader == UNKNOWN_ARTIST {
+                track.uploader.clone_from(&shown.uploader);
+                track.artist_ref.clone_from(&shown.artist_ref);
+                track.additional_artists.clone_from(&shown.additional_artists);
+            }
+        }
+        self.tracks = listed.into_iter().map(|(track, _)| track).collect();
+        self.details.more = more;
+    }
 }
 
 /// Reads the next page of the list called `title`.
@@ -237,8 +283,12 @@ fn parse(json: &Value, fallback: &str) -> Result<Page> {
     let header = header.unwrap_or(&Value::Null);
     let title = Some(text(&header["title"])).filter(|title| !title.is_empty()).unwrap_or_else(|| fallback.to_owned());
     let podcast = contents.and_then(Value::as_array).is_some_and(|items| items.iter().any(is_episode));
-    let maker = if podcast { text(&header["straplineTextOne"]) } else { String::new() };
-    let subtitle = [maker, text(&header["subtitle"]), text(&header["secondSubtitle"])]
+    let album = recordings(json).is_some();
+    let credit = &header["straplineTextOne"];
+    let maker = if podcast || album { text(credit) } else { String::new() };
+    // An album is as long as its songs, which the page counts itself.
+    let size = if album { String::new() } else { text(&header["secondSubtitle"]) };
+    let subtitle = [maker.clone(), text(&header["subtitle"]), size]
         .into_iter()
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
@@ -247,7 +297,15 @@ fn parse(json: &Value, fallback: &str) -> Result<Page> {
         .map(text)
         .unwrap_or_else(|| text(&header["description"]));
     let tracks = contents.map_or_else(Vec::new, |contents| tracks(contents, &title));
-    let (tracks, entries) = tracks.into_iter().unzip();
+    let (mut tracks, entries): (Vec<Track>, _) = tracks.into_iter().unzip();
+    if album && !maker.is_empty() {
+        // Songs name their artist only where it is not the album's.
+        for track in tracks.iter_mut().filter(|track| track.uploader == UNKNOWN_ARTIST) {
+            track.uploader.clone_from(&maker);
+            track.artist_ref = home::artist_ref(&credit["runs"]);
+            track.additional_artists = home::additional_artists(credit.get("runs"));
+        }
+    }
     Ok(Page {
         details: Details {
             title,
@@ -257,6 +315,7 @@ fn parse(json: &Value, fallback: &str) -> Result<Page> {
             more: None,
             truncated: false,
             podcast,
+            album,
             editable_entries: editable.then_some(entries),
         },
         tracks,
@@ -303,6 +362,71 @@ mod tests {
             assert!(page.tracks.iter().all(|track| track.uploader == "The Show" && track.duration.is_some()));
         }
         assert_eq!(parse(&json!({"musicShelfRenderer": {"contents": [row("song")]}}), "Album").unwrap().details.noun(), "songs");
+    }
+
+    #[test]
+    fn an_album_lists_its_recordings_and_artist() {
+        let artist = |name: &str| json!({"text": name, "navigationEndpoint": {"browseEndpoint": {"browseId": "UCband",
+            "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}});
+        let song = |id: &str, credit: Value| {
+            let mut item = row(id);
+            *item.pointer_mut("/musicResponsiveListItemRenderer/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text").unwrap() = credit;
+            item
+        };
+        let runs = |text: &str| json!({"runs": [{"text": text}]});
+        let album = json!({
+            "musicResponsiveHeaderRenderer": {
+                "title": runs("Record"), "straplineTextOne": {"runs": [artist("Band")]},
+                "subtitle": runs("Album • 2015"), "secondSubtitle": runs("2 songs • 7 minutes"),
+                "buttons": [{"musicPlayButtonRenderer": {"playNavigationEndpoint": {"watchPlaylistEndpoint": {"playlistId": "OLAK5uy_record"}}}}]
+            },
+            "musicShelfRenderer": {"contents": [song("video", json!({})), song("guest", runs("Band & Guest"))]}
+        });
+        let listing = |page: &Page| page.tracks.iter().map(|track| (track.id.clone(), track.uploader.clone())).collect::<Vec<_>>();
+        let own = [("video", "Band"), ("guest", "Band & Guest")].map(|(id, name)| (id.to_owned(), name.to_owned()));
+        let list = |rows: Value| json!({"musicPlaylistShelfRenderer": {"contents": rows}});
+
+        assert_eq!(recordings(&album).as_deref(), Some("VLOLAK5uy_record"));
+        let mut page = parse(&album, "Album").unwrap();
+        assert!(page.details.album);
+        assert_eq!(page.details.subtitle, "Band • Album • 2015");
+        assert_eq!(listing(&page), own);
+        assert_eq!(page.tracks[0].artist_ref.as_ref().unwrap().endpoint.browse_id, "UCband");
+
+        // A list without some of the songs, or without any, is no replacement.
+        for rows in [json!([]), json!([song("audio", runs("Band"))])] {
+            page.use_recordings(&list(rows));
+            assert_eq!(listing(&page), own);
+        }
+        page.use_recordings(&list(json!([song("audio", json!({})), song("audio-guest", runs("Band & Guest"))])));
+        assert_eq!(listing(&page), [("audio", "Band"), ("audio-guest", "Band & Guest")].map(|(id, name)| (id.to_owned(), name.to_owned())));
+        assert!(page.tracks[0].artist_ref.is_some() && page.details.more.is_none());
+
+        // Playlists keep their own songs, whatever else their page mentions.
+        let mut playlist = album.clone();
+        playlist["musicPlaylistShelfRenderer"] = json!({"contents": [row("song")]});
+        assert_eq!(recordings(&playlist), None);
+        assert!(!parse(&playlist, "Playlist").unwrap().details.album);
+    }
+
+    #[test]
+    #[ignore = "read-only live YouTube Music album pages"]
+    fn live_albums_list_their_recordings() {
+        let http = Http::new().unwrap();
+        let currents = BrowseEndpoint::new("MPREb_AjwAqo5hI0U");
+        let shown = parse(&home::browse_endpoint(&http, None, &currents).unwrap(), "Album").unwrap();
+        let started = std::time::Instant::now();
+        let page = fetch(&http, &currents, "Album", 1).unwrap();
+        println!("{} ({}) in {:?}, cover={}", page.details.title, page.details.subtitle, started.elapsed(), page.details.art.is_some());
+        for (track, before) in page.tracks.iter().zip(&shown.tracks) {
+            println!("{} {} | {} | {:?} | {} | was {}", track.id, track.title, track.uploader, track.album, track.duration_str(), before.id);
+        }
+        assert!(page.details.album && page.details.subtitle.starts_with("Tame Impala • Album"));
+        assert_eq!(page.tracks.len(), 13);
+        assert!(page.tracks.iter().all(|track| track.uploader == "Tame Impala" && track.artist_ref.is_some()));
+        assert!(page.tracks.iter().zip(&shown.tracks).any(|(track, before)| track.id != before.id));
+        assert_eq!(download_tracks(&currents).unwrap().iter().map(|track| &track.id).collect::<Vec<_>>(),
+            page.tracks.iter().map(|track| &track.id).collect::<Vec<_>>());
     }
 
     #[test]

@@ -12,13 +12,13 @@ use ratatui::Frame;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Block;
 
-use crate::app::{App, CoverSize, ImageSource, PlannedImage, View};
+use crate::app::{App, CoverSize, View};
 use crate::runtime::config::CoverStyle;
 #[cfg(windows)]
 use crate::source::cover::Cover;
 
 use artwork::{
-    cell_pixels, plan_image, register_cover_target, render_ascii_cover, render_cover, split_cover,
+    cell_pixels, register_cover_target, render_ascii_cover, render_cover, split_cover,
 };
 use modals::overlays::render_overlay;
 use mouse::button_style;
@@ -72,7 +72,10 @@ pub fn render(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap) {
     MARQUEE_ACTIVE.set(false);
     mouse.targets.clear();
     mouse.key_hints_hidden = !app.show_key_hints;
-    app.images.clear();
+    let playing = app.now.as_ref().map_or("", |now| now.video_id.as_str());
+    if app.art.playing != playing {
+        app.art.playing = playing.to_owned();
+    }
     frame.render_widget(
         Block::default().style(Style::default().bg(shell::BACKGROUND).fg(Color::White)),
         frame.area(),
@@ -158,42 +161,15 @@ pub fn render(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap) {
 fn render_playing_cover(frame: &mut Frame, app: &mut App, mouse: &mut MouseMap,
     cover_area: Option<ratatui::layout::Rect>, size: CoverSize,
 ) {
-    let image = match (cover_area, app.cover.as_ref()) {
-        // Protocol image pixels are not in ratatui's buffer, so an overlay
-        // drawn over them would not cover them -- the modal would appear with
-        // the picture showing through. Dropping the plan is what puts the
-        // existing clear-and-redraw path to work erasing it.
-        _ if app.overlay.is_open() || app.menu().is_some() => None,
-        (Some(area), Some(cover))
-            if app.cover_style == CoverStyle::Pixel && app.protocol_images() =>
-        {
-            plan_image(frame, cover, area, app.graphics, size)
-        }
-        (Some(area), Some(cover)) if app.cover_style == CoverStyle::ColoredAscii => {
-            render_ascii_cover(frame, cover, area, size);
-            None
-        }
-        (Some(area), Some(cover)) => {
-            render_cover(frame, cover, area, size);
-            None
-        }
-        _ => None,
-    };
-    if let Some(plan) = image {
-        app.images.push(PlannedImage {
-            source: ImageSource::Playing,
-            plan,
-        });
+    if app.overlay.is_open() || app.menu().is_some() { return; }
+    let (Some(area), Some(cover)) = (cover_area, app.cover.as_ref()) else { return };
+    match app.cover_style {
+        CoverStyle::ColoredAscii => render_ascii_cover(frame, cover, area, size),
+        CoverStyle::Pixel => render_cover(frame, cover, area, size),
     }
-    if app.now.is_some() && !app.overlay.is_open() && app.menu().is_none()
-        && let (Some(area), Some(cover)) = (cover_area, app.cover.as_ref())
-    {
-        let cell = if app.cover_style == CoverStyle::Pixel && app.protocol_images() {
-            app.graphics.cell
-        } else { cell_pixels() };
-        register_cover_target(mouse, cover, area, size, cell);
+    if app.now.is_some() {
+        register_cover_target(mouse, cover, area, size, cell_pixels());
     }
-
 }
 
 #[cfg(windows)]

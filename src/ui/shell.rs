@@ -20,7 +20,11 @@ use super::text::{display_width, truncate};
 
 pub(super) const BACKGROUND: Color = Color::Rgb(12, 12, 12);
 pub(super) const SURFACE: Color = Color::Rgb(26, 26, 26);
+/// Behind the row or card under the cursor.
+pub(super) const SELECTED: Color = Color::Rgb(38, 38, 38);
 pub(super) const BUTTON_SURFACE: Color = Color::Rgb(44, 44, 44);
+/// The lines between the sections of a page, and the frame of the sidebar.
+pub(super) const EDGE: Color = Color::Rgb(74, 74, 74);
 /// Narrowest search field that still leaves room to type a query.
 const MIN_SEARCH_WIDTH: u16 = 20;
 
@@ -36,13 +40,24 @@ pub(super) fn regions(area: Rect) -> [Rect; 3] {
     [header, content, status]
 }
 
-pub(super) fn inset(area: Rect) -> Rect {
-    let margin = match area.width {
+/// Whether the sidebar has a frame. Lower windows need the rows for what is in
+/// it, and part it from the page with a line.
+pub(super) fn has_frame(page: Rect) -> bool {
+    page.height >= 13
+}
+
+/// What a page keeps free on either side.
+pub(super) fn margin(width: u16) -> u16 {
+    match width {
         80.. => 3,
         40.. => 2,
         24.. => 1,
         _ => 0,
-    };
+    }
+}
+
+pub(super) fn inset(area: Rect) -> Rect {
+    let margin = margin(area.width);
     Rect::new(
         area.x + margin,
         area.y,
@@ -79,6 +94,7 @@ pub(super) struct PlayerAreas {
     pub hero: Option<Rect>,
     pub art: Option<Rect>,
     pub info: Option<Rect>,
+    /// The line between them, which can be dragged.
     pub divider: Option<Rect>,
     pub panel: Rect,
 }
@@ -90,15 +106,12 @@ pub(super) fn player_areas(area: Rect, requested_width: Option<u16>) -> PlayerAr
         return lyrics_areas(area);
     }
 
+    let margin = margin(area.width);
     // At normal widths keep title, artist, duration, and their gaps visible.
-    let minimum = if area.width >= 96 {
-        46
-    } else {
-        PANEL_MIN_WIDTH
-    };
+    let minimum = margin + if area.width >= 96 { 46 } else { PANEL_MIN_WIDTH };
     let panel_width = requested_width.map_or_else(
         || (area.width * 2 / 5).max(minimum),
-        |width| width.clamp(PANEL_MIN_WIDTH, area.width - 22),
+        |width| width.clamp(margin + PANEL_MIN_WIDTH, area.width - 22),
     );
     let [left, divider, panel] = Layout::horizontal([
         Constraint::Min(1),
@@ -119,7 +132,8 @@ pub(super) fn player_areas(area: Rect, requested_width: Option<u16>) -> PlayerAr
         hero: None,
         art,
         info: Some(info),
-        panel,
+        // Ends in line with the bars above and below it.
+        panel: Rect { x: panel.x + 2, width: panel.width.saturating_sub(margin + 2), ..panel },
         divider: Some(Rect::new(
             divider.x + divider.width / 2,
             divider.y,
@@ -143,7 +157,7 @@ pub(super) fn lyrics_areas(area: Rect) -> PlayerAreas {
         art: None,
         info: None,
         divider: None,
-        panel,
+        panel: inset(panel),
     }
 }
 
@@ -341,15 +355,6 @@ pub(super) fn render_header(
             .targets
             .push(MouseTarget::Area(badge_area, MouseAction::OpenDownloads));
     }
-    if area.height > 1 {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "─".repeat(area.width as usize),
-                Style::default().fg(Color::Rgb(38, 38, 38)),
-            ))),
-            Rect::new(area.x, area.y + area.height - 1, area.width, 1),
-        );
-    }
 }
 
 /// Keep the actual caret in a long query visible, without splitting a CJK glyph
@@ -523,7 +528,7 @@ mod tests {
             assert!(art.bottom() <= playback.info.unwrap().y);
             let reading = lyrics_areas(area);
             assert!(reading.art.is_none());
-            assert_eq!(reading.panel.width, width);
+            assert_eq!(reading.panel, Rect { y: reading.panel.y, height: reading.panel.height, ..inset(area) });
             assert!(reading.panel.bottom() <= area.bottom());
         }
     }

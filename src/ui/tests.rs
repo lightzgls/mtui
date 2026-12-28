@@ -3,6 +3,7 @@ use ratatui::backend::TestBackend;
 
 use super::pages::artist::ArtistSection;
 use super::pages::artist::artist_header_art_width;
+use super::pages::artist::artist_header_gap;
 use super::pages::artist::artist_header_height;
 use super::pages::artist::artist_layouts;
 use super::pages::artist::artist_shelf_cursor;
@@ -14,7 +15,6 @@ use super::artwork::ascii_style;
 use super::artwork::fit;
 use super::artwork::fit_ascii;
 use super::artwork::fit_cells;
-use super::artwork::plan_image;
 use super::artwork::render_cover;
 use super::artwork::usable;
 use super::cards::CARD_TEXT_ROWS;
@@ -44,8 +44,8 @@ use super::mouse::MouseTarget;
 use super::modals::overlays::SIGN_IN_MAX_WIDTH;
 use super::modals::overlays::ellipsis;
 use super::modals::overlays::render_sign_in;
+use super::palette::contrast;
 use super::palette::highlight;
-use super::palette::luma;
 use super::player::PlayerIdentity;
 use super::player::identity_byline;
 use super::player::player_layout;
@@ -100,7 +100,6 @@ use super::text::wrap;
 use super::*;
 use crate::app::CardShape;
 use crate::app::CoverSize;
-use crate::app::ImageBound;
 use crate::app::Mode;
 use crate::app::MouseAction;
 use crate::app::NowPlaying;
@@ -111,7 +110,6 @@ use crate::app::SignIn;
 use crate::app::Tab;
 use crate::app::View;
 use crate::terminal::graphics::art::ArtCache;
-use crate::terminal::graphics::Graphics;
 use crate::player::PlayState;
 use crate::player::Snapshot;
 use crate::source::Track;
@@ -122,7 +120,6 @@ use crate::source::catalog::home::Card;
 use crate::source::catalog::home::Shelf;
 use crate::source::youtube::watch::{Comment, Comments, Lyrics, TimedLine};
 use crate::source::{ArtistRef, BrowseEndpoint};
-use ratatui::buffer::CellDiffOption;
 use ratatui::layout::Constraint;
 use ratatui::layout::Layout;
 use ratatui::layout::Rect;
@@ -288,7 +285,7 @@ fn artist_song_rows_are_bounded_at_every_width() {
         for width in 0..120 {
             let columns = artist_song_columns(width);
             assert_eq!(
-                artist_song_line(&song, true, columns, Color::Cyan).width(),
+                artist_song_line(&song, true, false, columns, Color::Cyan).width(),
                 width,
                 "artist row escaped a {width}-column pane"
             );
@@ -302,11 +299,69 @@ fn artist_previews_do_not_label_missing_durations_as_live() {
     let text = line_text(&artist_song_line(
         &artist_song(None),
         false,
+        false,
         columns,
         Color::Cyan,
     ));
     assert!(!text.contains("LIVE"), "{text:?}");
     assert!(text.contains("120M plays"), "{text:?}");
+}
+
+#[test]
+fn the_selected_song_and_the_playing_song_never_look_alike() {
+    let columns = artist_song_columns(90);
+    let song = artist_song(None);
+    let play = crate::terminal::navigation::current().play();
+    let row = |selected, playing| artist_song_line(&song, selected, playing, columns, Color::Red);
+    let fill = |line: &Line| line.spans.iter().all(|span| span.style.bg == Some(super::shell::SELECTED));
+
+    let (selected, playing, both) = (row(true, false), row(false, true), row(true, true));
+    assert!(fill(&selected) && !line_text(&selected).contains(play), "{selected:?}");
+    assert_eq!(selected.spans[1].style.fg, Some(Color::White));
+    assert!(playing.spans.iter().all(|span| span.style.bg.is_none()), "{playing:?}");
+    assert!(line_text(&playing).starts_with(play), "{playing:?}");
+    assert_eq!(playing.spans[1].style.fg, Some(Color::Red));
+    // On one row, both still show.
+    assert!(fill(&both) && line_text(&both).starts_with(play), "{both:?}");
+}
+
+#[test]
+fn the_queue_says_live_only_for_the_stream_that_is_playing() {
+    let mut now = playing();
+    let at = now.playing.expect("something plays");
+    now.queue.iter_mut().for_each(|track| track.duration = None);
+    let drawn = |live| {
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|frame| { queue::render(frame, &now, frame.area(), Color::Cyan, live); }).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..12).map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .filter(|row| row.contains("LIVE")).collect::<Vec<_>>()
+    };
+    assert!(drawn(false).is_empty(), "an unknown length is not a live stream");
+    let live = drawn(true);
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert!(live[0].contains(&now.queue[at].title[..8]), "{live:?}");
+}
+
+#[test]
+fn artist_header_keeps_text_off_the_photo_and_marks_a_cut_biography() {
+    let mut page = artist_page();
+    page.art = Some("https://example.com/photo.jpg".into());
+    page.description = Some("A long life in music, told in many words. ".repeat(20));
+    let art = Cover::solid(8, 8);
+    let mut terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
+    terminal
+        .draw(|frame| render_artist_header(frame, &page, Some(&art), frame.area(), Color::Cyan))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<String> = (0..6).map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect()).collect();
+    let photo = artist_header_art_width(Rect::new(0, 0, 60, 6), true);
+    assert!(photo > 0);
+    for y in 0..6 {
+        assert_eq!((buffer[(photo, y)].symbol(), buffer[(photo + 1, y)].symbol()), (" ", " "), "{rows:#?}");
+    }
+    assert_ne!(buffer[(photo + 2, 0)].symbol(), " ", "{rows:#?}");
+    assert!(rows[5].trim_end().ends_with('…'), "{rows:#?}");
 }
 
 #[test]
@@ -335,7 +390,6 @@ fn compact_artist_headers_keep_identity_and_drop_description_first() {
                 None,
                 Rect::new(0, 0, 40, 3),
                 Color::Cyan,
-                None,
             )
         })
         .unwrap();
@@ -353,7 +407,7 @@ fn compact_artist_headers_keep_identity_and_drop_description_first() {
 fn artist_header_growth_never_takes_space_back_from_content() {
     let mut previous = 0;
     for available in 0..32 {
-        let content = available - artist_header_height(available);
+        let content = available - artist_header_height(available) - artist_header_gap(available);
         assert!(
             content >= previous,
             "content shrank from {previous} to {content} at height {available}"
@@ -518,84 +572,21 @@ fn fit_cells_yields_nothing_for_a_degenerate_pane() {
     assert_eq!(fit_cells(&cover, (10, 0), (10, 20)), (0, 0));
 }
 
-/// The sixel pane must reserve its cells rather than paint them: the
-/// pixels arrive by escape sequence, and a redraw over them would shred
-/// the image.
-#[test]
-fn sixel_pane_reserves_its_cells_and_draws_no_blocks() {
-    let cover = Cover::solid(160, 90);
-    let graphics = Graphics {
-        sixel: true,
-        kitty: false,
-        cell: (10, 20),
-    };
-    let mut terminal = Terminal::new(TestBackend::new(34, 20)).unwrap();
-    let mut plan = None;
-    let mut reserved = 0;
-    terminal
-        .draw(|frame| {
-            plan = plan_image(
-                frame,
-                &cover,
-                Rect::new(0, 0, 34, 20),
-                graphics,
-                CoverSize::Side,
-            );
-            // Read back from the frame, not the backend: a skipped cell is
-            // by definition one the backend never hears about.
-            if let Some(p) = plan {
-                let buffer = frame.buffer_mut();
-                for y in p.row..p.row + p.height / 20 {
-                    for x in p.col..p.col + p.width / 10 {
-                        if buffer[(x, y)].diff_option == CellDiffOption::Skip {
-                            reserved += 1;
-                        }
-                    }
-                }
-            }
-        })
-        .unwrap();
-    let plan = plan.expect("a plan for a pane this size");
-
-    // 32 usable columns at 10 px, and the row count that keeps 16:9.
-    assert_eq!((plan.width, plan.height), (320, 180));
-    assert_eq!(plan.bound, ImageBound::Columns(32));
-    assert_eq!((plan.col, plan.row), (1, 1));
-    assert_eq!(reserved, 32 * 9, "every cell under the image is reserved");
-
-    // Nothing but the frame reaches the terminal: no half-blocks, and the
-    // block still shrinks to the picture.
-    let buf = terminal.backend().buffer();
-    assert_eq!(buf[(plan.col, plan.row)].symbol(), " ");
-    assert_eq!(buf[(0, 0)].symbol(), "┌");
-    assert_eq!(buf[(0, plan.height / 20 + 1)].symbol(), "└");
-}
-
-/// A full-window cover is the largest picture the terminal can hold, and
-/// the only remaining lever on resolution.
+/// A full-window cover is the largest picture the terminal can hold.
 #[test]
 fn full_size_cover_fills_the_window_and_centres() {
-    // A 110x28 main area on a 10x20 cell: 1080 px of usable width against
-    // 520 of usable height, so a square cover is bound by the height.
-    let cover = Cover::solid(720, 720);
-    let graphics = Graphics {
-        sixel: true,
-        kitty: false,
-        cell: (10, 20),
-    };
+    let cover = Cover::solid(128, 128);
     let area = Rect::new(0, 0, 110, 28);
     let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
-    let mut plan = None;
-    terminal
-        .draw(|frame| plan = plan_image(frame, &cover, area, graphics, CoverSize::Full))
-        .unwrap();
-
-    let plan = plan.expect("a plan for a window this size");
-    // No frame at full size, so all 28 rows are picture: 560 px, and the
-    // width follows to keep it square.
-    assert_eq!((plan.width, plan.height), (560, 560));
-    assert_eq!(plan.bound, ImageBound::Rows(28));
-    assert_eq!((plan.col, plan.row), ((110 - 56) / 2, 0), "centred");
+    terminal.draw(|frame| render_cover(frame, &cover, area, CoverSize::Full)).unwrap();
+    let (cols, rows) = fit_cells(&cover, (110, 28), cell_pixels());
+    assert_eq!(rows, 28, "no frame at full size, so every row is picture");
+    let buf = terminal.backend().buffer();
+    let left = (110 - cols) / 2;
+    for y in 0..28 {
+        let drawn: Vec<u16> = (0..110).filter(|&x| buf[(x, y)].symbol() == "▀").collect();
+        assert_eq!((drawn.first(), drawn.len()), (Some(&left), usize::from(cols)), "row {y}");
+    }
 }
 
 #[test]
@@ -610,7 +601,7 @@ fn full_size_drops_the_frame_that_the_side_pane_keeps() {
 fn assert_fills(width: usize) {
     let (title, artist, album) = columns(width);
     assert_eq!(
-        title + artist + album + DURATION_WIDTH + 2,
+        title + artist + album + DURATION_WIDTH + 3,
         width,
         "columns do not fill a {width}-wide row"
     );
@@ -627,7 +618,7 @@ fn a_wide_row_carries_every_column() {
 #[test]
 fn album_goes_first_when_the_row_narrows() {
     // Room for the artist but not both.
-    let width = DURATION_WIDTH + 2 + MIN_TITLE_WIDTH + ARTIST_WIDTH;
+    let width = DURATION_WIDTH + 3 + MIN_TITLE_WIDTH + ARTIST_WIDTH;
     let (_, artist, album) = columns(width);
     assert_eq!((artist, album), (ARTIST_WIDTH, 0));
     assert_fills(width);
@@ -637,7 +628,7 @@ fn album_goes_first_when_the_row_narrows() {
 fn a_narrow_row_keeps_only_the_title() {
     let (title, artist, album) = columns(40);
     assert_eq!((artist, album), (0, 0));
-    assert_eq!(title, 40 - DURATION_WIDTH - 2);
+    assert_eq!(title, 40 - DURATION_WIDTH - 3);
     assert_fills(40);
 }
 
@@ -646,7 +637,7 @@ fn columns_never_overflow_a_tiny_row() {
     // A pane can be squeezed below the fixed columns entirely, leaving
     // nothing for the title. Saturating arithmetic has to keep that from
     // wrapping into an enormous width.
-    for width in 0..=(DURATION_WIDTH + 2) {
+    for width in 0..=(DURATION_WIDTH + 3) {
         assert_eq!(columns(width), (0, 0, 0), "at width {width}");
     }
 }
@@ -859,7 +850,7 @@ fn preview_hero() {
         );
         let mut terminal = Terminal::new(TestBackend::new(width, HERO_HEIGHT)).unwrap();
         terminal
-            .draw(|frame| render_hero(frame, &hero, Rect::new(0, 0, width, HERO_HEIGHT), None))
+            .draw(|frame| render_hero(frame, &hero, Rect::new(0, 0, width, HERO_HEIGHT)))
             .unwrap();
         let buf = terminal.backend().buffer();
         for y in 0..HERO_HEIGHT {
@@ -886,7 +877,7 @@ fn the_hero_names_what_is_playing() {
 
     let mut terminal = Terminal::new(TestBackend::new(60, HERO_HEIGHT)).unwrap();
     terminal
-        .draw(|frame| render_hero(frame, &hero, Rect::new(0, 0, 60, HERO_HEIGHT), None))
+        .draw(|frame| render_hero(frame, &hero, Rect::new(0, 0, 60, HERO_HEIGHT)))
         .unwrap();
     let buf = terminal.backend().buffer();
     let text: String = (0..HERO_HEIGHT)
@@ -922,7 +913,7 @@ fn the_hero_says_when_it_is_paused() {
 
     let mut terminal = Terminal::new(TestBackend::new(60, HERO_HEIGHT)).unwrap();
     terminal
-        .draw(|frame| render_hero(frame, &hero, Rect::new(0, 0, 60, HERO_HEIGHT), None))
+        .draw(|frame| render_hero(frame, &hero, Rect::new(0, 0, 60, HERO_HEIGHT)))
         .unwrap();
     let buf = terminal.backend().buffer();
     let text: String = (0..HERO_HEIGHT)
@@ -1022,7 +1013,7 @@ fn drawn_panel_at(now: &NowPlaying, position: Duration, width: u16, height: u16)
                 Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
             render_tabs(frame, now.tab, tabs, Color::Cyan, &mut mouse);
             match now.tab {
-                Tab::UpNext => queue::render(frame, now, content, Color::Cyan),
+                Tab::UpNext => queue::render(frame, now, content, Color::Cyan, false),
                 Tab::Lyrics => render_lyrics(frame, now, &snap, content, content.height >= 12).0,
                 Tab::Comments => render_comments(frame, now, content),
                 Tab::Related => render_related(frame, now, content, Color::Cyan),
@@ -1059,15 +1050,12 @@ fn compact_tabs_keep_the_new_order_and_underline_the_open_one() {
         positions.windows(2).all(|pair| pair[0] < pair[1]),
         "{tabs:?}"
     );
-    // The rule sits under the open tab and nothing else, which is the only
-    // thing on the row that says which panel is showing.
-    let rule = &rows[1];
-    assert_eq!(rule.trim(), "─".repeat(display_width("Related")));
-    assert_eq!(
-        rule.find('─'),
-        tabs.find("Related"),
-        "the rule sits under the letters, not the padding: {rule:?}"
-    );
+    // One line runs below all of them, and is thick under the open tab only.
+    let rule: Vec<char> = rows[1].chars().collect();
+    let marked: Vec<usize> = (0..rule.len()).filter(|&x| rule[x] == '━').collect();
+    let name = tabs.find("Related").unwrap();
+    assert!(rule.iter().all(|c| "─━".contains(*c)), "{rule:?}");
+    assert_eq!(marked, (name - 1..name + "Related".len()).collect::<Vec<_>>(), "{rule:?}");
 }
 
 #[test]
@@ -2163,7 +2151,6 @@ fn drawn_screen(
                         shape,
                         art,
                         wanted: &mut wanted,
-                        images: None,
                     },
                 );
             } else {
@@ -2177,11 +2164,10 @@ fn drawn_screen(
                         accent,
                     },
                     &layout,
-                    None,
                 );
                 register_player_identity_targets(&mut mouse, now, &layout);
                 let [tabs, content] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)])
-                    .areas(shell::panel_inset(layout.panel));
+                    .areas(layout.panel);
                 render_tabs(frame, now.tab, tabs, accent, &mut mouse);
                 let content = if now.tab == Tab::Lyrics && content.height >= 4 {
                     let [controls, body] =
@@ -2653,7 +2639,6 @@ fn drawn_shelf(width: u16, shelf: &Shelf, cursor: ShelfCursor, shape: CardShape)
                     shape,
                     art: &art,
                     wanted: &mut wanted,
-                    images: None,
                 },
             );
         })
@@ -2741,15 +2726,15 @@ fn a_highlight_picks_ink_that_can_be_read_against_its_fill() {
     for r in (0..=255u8).step_by(15) {
         for g in (0..=255u8).step_by(15) {
             for b in (0..=255u8).step_by(15) {
-                let contrast = match highlight(Color::Rgb(r, g, b)).fg {
-                    Some(Color::Black) => luma(r, g, b),
-                    Some(Color::White) => 255 - luma(r, g, b),
+                let style = highlight(Color::Rgb(r, g, b));
+                let ink = match style.fg {
+                    Some(Color::Black) => (0, 0, 0),
+                    Some(Color::White) => (245, 245, 245),
                     other => panic!("unexpected ink {other:?}"),
                 };
-                assert!(
-                    contrast >= 115,
-                    "({r},{g},{b}) leaves only {contrast} of contrast"
-                );
+                let Some(Color::Rgb(fr, fg, fb)) = style.bg else { panic!("no fill") };
+                let ratio = contrast(ink, (fr, fg, fb));
+                assert!(ratio >= 4.5, "({r},{g},{b}) leaves only {ratio}:1");
             }
         }
     }
@@ -2836,14 +2821,14 @@ fn a_focused_shelf_says_how_far_along_it_the_cursor_is() {
 /// Enter does two different things depending on the card, and this is the
 /// only thing on the page that says which.
 #[test]
-fn a_card_says_whether_it_plays_or_opens() {
+fn a_card_without_a_type_is_named_by_what_it_opens() {
     let shelf = Shelf {
         title: "Albums for you".to_string(),
         cards: vec![song("Creep", "Radiohead"), album("Currents", "Tame Impala")],
     };
     let text = drawn_shelf(80, &shelf, cursor(0, 0), CardShape::Text).join("\n");
-    assert!(text.contains("play"), "{text}");
-    assert!(text.contains("open"), "{text}");
+    assert!(text.contains("Song"), "{text}");
+    assert!(text.contains("Album"), "{text}");
 }
 
 /// When YouTube did say what a card is, the badge says it instead -- which
@@ -2859,8 +2844,8 @@ fn a_card_wears_the_type_youtube_gave_it() {
         ],
     };
     let text = drawn_shelf(80, &shelf, cursor(0, 0), CardShape::Text).join("\n");
-    assert!(text.contains("song"), "{text}");
-    assert!(text.contains("album"), "{text}");
+    assert_eq!(text.matches("Song").count(), 1, "{text}");
+    assert_eq!(text.matches("Album").count(), 2, "the heading and the badge: {text}");
     // The marker is drawn as the badge, so it must not also be repeated in
     // the words beside it.
     assert!(!text.contains("Song •"), "{text}");
@@ -2879,7 +2864,7 @@ fn a_card_shows_a_length_only_when_it_has_one() {
         cards: vec![timed, album("Currents", "Album • Tame Impala")],
     };
     let text = drawn_shelf(80, &shelf, cursor(0, 0), CardShape::Text).join("\n");
-    assert!(text.contains("3:58"), "{text}");
+    assert!(text.contains("Song · 3:58"), "{text}");
     assert_eq!(
         text.matches(':').count(),
         1,
@@ -2914,7 +2899,6 @@ fn exactly_one_card_is_highlighted() {
                     shape: CardShape::Text,
                     art: &art,
                     wanted: &mut wanted,
-                    images: None,
                 },
             );
         })
@@ -2931,6 +2915,37 @@ fn exactly_one_card_is_highlighted() {
         Color::DarkGray,
         "the selected card has to stand out: {corners:?}"
     );
+}
+
+/// The song on the player says so on its card, wherever the cursor is.
+#[test]
+fn only_the_card_of_the_song_that_plays_says_so() {
+    let shelf = quick_picks();
+    let shelves = vec![shelf.clone()];
+    let mut art = stub_art(&shelves);
+    let mut marked = |playing: &str| {
+        art.playing = playing.to_owned();
+        let mut wanted = Vec::new();
+        let height = card_size(CardShape::Tile).1 + 1;
+        let mut terminal = Terminal::new(TestBackend::new(100, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_shelf(
+                    frame,
+                    &shelf,
+                    Rect::new(0, 0, 100, height),
+                    cursor(1, 0),
+                    (3, 32),
+                    &mut Tiles { shape: CardShape::Tile, art: &art, wanted: &mut wanted },
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..height).map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect()).collect();
+        rows.iter().map(|row| row.matches("Playing").count()).sum::<usize>()
+    };
+    assert_eq!(marked(""), 0);
+    assert_eq!(marked(shelf.cards[0].art_key()), 1);
 }
 
 /// The card under the cursor takes its frame from its own sleeve, so that a
@@ -2960,7 +2975,6 @@ fn a_selected_card_is_framed_in_its_own_artwork() {
                     shape: CardShape::Text,
                     art: &art,
                     wanted: &mut wanted,
-                    images: None,
                 },
             );
         })
@@ -3084,7 +3098,6 @@ fn only_the_visible_cards_ask_for_artwork() {
                     shape: CardShape::Text,
                     art: &art,
                     wanted: &mut wanted,
-                    images: None,
                 },
             );
         })
@@ -3119,7 +3132,6 @@ fn artwork_already_held_is_kept_recent_without_a_new_request() {
                     shape: CardShape::Text,
                     art: &art,
                     wanted: &mut wanted,
-                    images: None,
                 },
             );
         })
@@ -3395,7 +3407,7 @@ fn modals_are_centred_and_never_escape_the_window() {
 fn the_header_lines_up_with_the_rows() {
     // Swept, because the header and the rows are built by separate code
     // paths off the same widths -- exactly the arrangement that drifts.
-    for width in (DURATION_WIDTH + 2)..200 {
+    for width in (DURATION_WIDTH + 3)..200 {
         let (title, artist, album) = columns(width);
         assert_eq!(
             header_line(title, artist, album).width(),
@@ -3426,7 +3438,7 @@ fn the_header_drops_the_same_columns_the_rows_do() {
 fn columns_fill_every_row_they_can() {
     // Swept rather than sampled: the widths where a column drops out are
     // exactly where an off-by-one would leave the highlight short.
-    for width in (DURATION_WIDTH + 2)..200 {
+    for width in (DURATION_WIDTH + 3)..200 {
         assert_fills(width);
     }
 }

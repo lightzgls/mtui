@@ -72,8 +72,8 @@ impl Playlist {
         if !text.starts_with("#EXTM3U") {
             bail!("YouTube returned an unreadable playlist");
         }
-        if text.contains("#EXT-X-KEY") || text.contains("#EXT-X-MAP") {
-            bail!("YouTube returned audio in a form MTUI cannot play");
+        if !is_open(text) {
+            bail!(UNPLAYABLE);
         }
         let addresses = || text.lines().map(str::trim).filter(|line| line.starts_with("https://") || line.starts_with("http://"));
         let first = addresses().next().context("YouTube returned an empty playlist")?;
@@ -179,6 +179,14 @@ impl Playlist {
             && self.segments.len() == other.segments.len()
             && self.segments.iter().zip(&other.segments).all(|(a, b)| a.0 == b.0)
     }
+}
+
+const UNPLAYABLE: &str = "YouTube returned audio in a form MTUI cannot play";
+
+/// Whether the segments of a playlist are plain AAC, neither copy-protected nor
+/// in another container.
+fn is_open(playlist: &str) -> bool {
+    !playlist.contains("#EXT-X-KEY") && !playlist.contains("#EXT-X-MAP")
 }
 
 /// No audio segment comes close. Guards memory against a wrong answer.
@@ -396,20 +404,33 @@ async fn find(
     follow(client, &master, ResolveSource::Hls).await.map_err(Failure::Again)
 }
 
-/// Reads the best audio that the list of playlists at `master` names.
+/// Reads the best audio that the list of playlists at `master` names. Some songs
+/// come with copy-protected versions as well, which only their own playlists
+/// tell apart, so those are passed over here.
 pub(crate) async fn follow(client: &reqwest::Client, master: &str, source: ResolveSource) -> Result<ResolvedStream> {
     let list = text(client.get(master)).await?;
-    let (url, itag) = pick_audio(&list).or_else(|| pick_mixed(&list))
-        .context("YouTube offered no complete audio for this song")?;
-    let segments = Playlist::parse(&text(client.get(url)).await?)?;
-    keep(url, &Arc::new(segments));
-    Ok(ResolvedStream {
-        url: url.to_string(),
-        expires_at: expiry(url),
-        content_length: None,
-        format: AudioFormat { itag: Some(itag) },
-        source,
-    })
+    let mut versions = audio_versions(&list);
+    if versions.is_empty() {
+        versions.extend(pick_mixed(&list));
+    }
+    if versions.is_empty() {
+        bail!("YouTube offered no complete audio for this song");
+    }
+    for (url, itag) in versions {
+        let playlist = text(client.get(url)).await?;
+        if !is_open(&playlist) {
+            continue;
+        }
+        keep(url, &Arc::new(Playlist::parse(&playlist)?));
+        return Ok(ResolvedStream {
+            url: url.to_string(),
+            expires_at: expiry(url),
+            content_length: None,
+            format: AudioFormat { itag: Some(itag) },
+            source,
+        });
+    }
+    bail!(UNPLAYABLE)
 }
 
 fn ask(
@@ -460,20 +481,29 @@ async fn text(request: reqwest::RequestBuilder) -> Result<String> {
     String::from_utf8(raw.into()).context("YouTube returned an unreadable playlist")
 }
 
-/// The best audio in a master playlist. A dubbed video lists several
+/// The versions MTUI plays, best first. 234 is 128 kbit/s AAC-LC, which nearly
+/// every song has, and 235 the same at twice the size. 233 is HE-AAC, which
+/// cannot be decoded in full quality.
+const PREFERRED: [u32; 3] = [234, 235, 233];
+
+/// The audio in a master playlist, best first. Unknown versions come last: 293
+/// and 294 are 233 and 234 with copy protection. A dubbed video lists several
 /// languages; the default one is the original.
-fn pick_audio(master: &str) -> Option<(&str, u32)> {
-    master
+fn audio_versions(master: &str) -> Vec<(&str, u32)> {
+    let mut versions: Vec<_> = master
         .lines()
         .filter(|line| line.starts_with("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO"))
         .filter_map(|line| {
             let itag = quoted(line, "GROUP-ID")?.parse::<u32>().ok()?;
             Some((quoted(line, "URI")?, itag, line.contains("DEFAULT=YES")))
         })
-        // 234 is 128 kbit/s AAC-LC; 233 is HE-AAC, which cannot be decoded in
-        // full quality and serves only as a last choice.
-        .reduce(|best, next| if (next.1, next.2) > (best.1, best.2) { next } else { best })
-        .map(|(url, itag, _)| (url, itag))
+        .collect();
+    versions.sort_by_key(|&(_, itag, original)| {
+        let rank = PREFERRED.iter().position(|known| *known == itag).unwrap_or(PREFERRED.len());
+        (rank, itag, !original)
+    });
+    versions.dedup_by_key(|(_, itag, _)| *itag);
+    versions.into_iter().map(|(url, itag, _)| (url, itag)).collect()
 }
 
 /// The smallest video with full-quality sound, for songs that come with the
@@ -530,9 +560,60 @@ mod tests {
             #EXT-X-MEDIA:URI=\"https://a/234\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"en\",DEFAULT=YES\n\
             #EXT-X-MEDIA:URI=\"https://a/dub2\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"fr\",DEFAULT=NO\n\
             #EXT-X-MEDIA:URI=\"https://a/subs\",TYPE=SUBTITLES,GROUP-ID=\"999\"\n";
-        assert_eq!(pick_audio(master), Some(("https://a/234", 234)));
-        assert_eq!(pick_audio("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://a/video"), None);
+        assert_eq!(audio_versions(master), [("https://a/234", 234), ("https://a/233", 233)]);
+        assert_eq!(audio_versions("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://a/video"), []);
         assert_eq!(pick_mixed("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://a/itag/5/silent"), None);
+    }
+
+    /// Follows a song that YouTube offers in `versions`, some of them with copy
+    /// protection. Returns what was chosen and which versions were looked at.
+    fn choose(versions: &[(u32, bool)]) -> (Result<ResolvedStream>, Vec<String>) {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut pages = vec![("/master".to_string(), "#EXTM3U\n".to_string())];
+        for (itag, protected) in versions {
+            let path = format!("/hls_playlist/id/x/itag/{itag}/list");
+            pages[0].1 += &format!("#EXT-X-MEDIA:URI=\"{base}{path}\",TYPE=AUDIO,GROUP-ID=\"{itag}\",NAME=\"Default\",DEFAULT=YES\n");
+            let key = if *protected { "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"" } else { "#EXT-X-VERSION:3" };
+            pages.push((path, media("x").replace("#EXT-X-TARGETDURATION:6", key)));
+        }
+        let asked = Arc::<Mutex<Vec<String>>>::default();
+        let seen = asked.clone();
+        std::thread::spawn(move || for socket in listener.incoming() {
+            let mut reader = BufReader::new(socket.unwrap());
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") && reader.read_until(b'\n', &mut head).unwrap() > 0 {}
+            let path = String::from_utf8(head).unwrap().split(' ').nth(1).unwrap().to_string();
+            let page = &pages.iter().find(|(known, _)| *known == path).unwrap().1;
+            seen.lock().unwrap().extend(path_value(&path, "itag").map(String::from));
+            write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()).unwrap();
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let chosen = runtime.block_on(follow(&client, &format!("{base}/master"), ResolveSource::Hls));
+        let asked = asked.lock().unwrap().clone();
+        (chosen, asked)
+    }
+
+    #[test]
+    fn copy_protected_versions_are_passed_over() {
+        // As YouTube lists "The Less I Know The Better" (PvM79DJ2PmM).
+        let (chosen, asked) = choose(&[(233, false), (234, false), (235, false), (293, true), (294, true)]);
+        assert_eq!(chosen.unwrap().format.itag, Some(234));
+        assert_eq!(asked, ["234"], "the usual version needs no second look");
+
+        let (chosen, asked) = choose(&[(233, false), (234, true), (294, true)]);
+        assert_eq!(chosen.unwrap().format.itag, Some(233));
+        assert_eq!(asked, ["234", "233"]);
+
+        let (chosen, asked) = choose(&[(293, true), (294, true)]);
+        assert_eq!(chosen.unwrap_err().to_string(), UNPLAYABLE);
+        assert_eq!(asked, ["293", "294"]);
+
+        let (chosen, _) = choose(&[]);
+        assert!(chosen.unwrap_err().to_string().contains("no complete audio"));
     }
 
     #[test]

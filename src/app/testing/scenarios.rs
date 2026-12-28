@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::runtime::config;
-use crate::runtime::config::{CoverStyle, ImageRenderer};
+use crate::runtime::config::CoverStyle;
 use crate::desktop::discord::Presence;
 use crate::terminal::graphics::Graphics;
 use crate::player::{Command, PlayState, Player, PlayerEvent, Snapshot, TestDriver};
@@ -19,7 +19,7 @@ use crate::source::worker::{Request, Response, SourceWorker};
 use crate::desktop::tray::TrayCommand;
 
 use crate::app::browse::artist::ArtistView;
-use crate::app::artwork::{CoverSize, ImageSource};
+use crate::app::artwork::CoverSize;
 use crate::app::controls::input::{MouseAction, POINTER_SCALE};
 use crate::app::controls::menu::{MenuAction, MenuPage};
 use crate::app::browse::navigation::{Mode, PageRequestKind, View};
@@ -247,7 +247,7 @@ fn startup_asks_for_home_and_never_starts_a_browser() {
     assert!(!startup.iter().any(|r| matches!(r, Request::MusicSignIn)));
 }
 
-pub(super) fn track(index: usize) -> Track {
+pub(crate) fn track(index: usize) -> Track {
     Track {
         id: format!("song-{index}"), title: format!("Song {index}"), uploader: "Artist".into(),
         duration: Some(Duration::from_secs(240)), album: None, artist_ref: None, additional_artists: Vec::new(),
@@ -1294,6 +1294,47 @@ fn search_marks_live_streams_and_keeps_their_artist_clickable() {
 }
 
 #[test]
+fn search_shows_lengths_and_tells_the_cursor_from_the_song_that_plays() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+    use crate::source::catalog::search::{Filter, Item};
+    let (mut app, _driver, _requests) = fixture();
+    queue(&mut app, RepeatMode::Off, 0);
+    let on = app.now.as_ref().unwrap().video_id.clone();
+    app.view = View::Tracks;
+    app.query = "evening".into();
+    app.search_items = [(on.as_str(), "On air", Some(245)), ("cursor12345", "Under cursor", Some(3_725)), ("unknown1234", "No length", None)]
+        .map(|(id, title, seconds)| {
+            let card = Card {
+                title: title.into(), subtitle: "Song".into(), target: Target::Play { video_id: id.into() },
+                duration: seconds.map(Duration::from_secs), artist_ref: None, ..song_card(1)
+            };
+            Item { card, kind: Filter::Songs, track: Some(track(1)), live: false }
+        }).into();
+    app.results = vec![track(0), track(1), track(2)];
+    app.selected = 1;
+    let mut mouse = crate::ui::MouseMap::default();
+    let mut terminal = Terminal::new(TestBackend::new(160, 42)).unwrap();
+    terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<String> = buffer.content.chunks(160).map(|row| row.iter().map(|cell| cell.symbol()).collect()).collect();
+    let row = |words: &str| rows.iter().position(|row| row.contains(words)).unwrap_or_else(|| panic!("{words}: {rows:#?}"));
+    let play = crate::terminal::navigation::current().play();
+    let (playing, cursor, unknown) = (row("On air"), row("Under cursor"), row("No length"));
+    assert!(rows[playing].contains(&format!("{play} On air")) && rows[playing].contains("4:05"), "{}", rows[playing]);
+    assert!(rows[cursor].contains("1:02:05") && !rows[cursor].contains(&format!("{play} Under")), "{}", rows[cursor]);
+    assert!(!rows[unknown].contains("LIVE"), "{}", rows[unknown]);
+    // No artist, so no separator with nothing after it.
+    assert!(!rows[unknown + 1].contains("Song ·"), "{}", rows[unknown + 1]);
+    let fill = |y: usize, words: &str| -> Color {
+        let x = rows[y].chars().collect::<Vec<_>>().windows(words.len())
+            .position(|part| part.iter().collect::<String>() == words).unwrap();
+        buffer[(x as u16, y as u16)].bg
+    };
+    assert_ne!(fill(cursor, "Under cursor"), fill(playing, "On air"));
+    assert_eq!(fill(unknown, "No length"), fill(playing, "On air"));
+}
+
+#[test]
 fn mixed_search_artist_song_cards_and_queue_titles_share_double_click_playback() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use crate::source::catalog::search::{Filter, Item};
@@ -1665,9 +1706,8 @@ fn system_media_controls_publish_track_and_use_the_existing_queue_and_seek_paths
         assert!(info.artwork.is_none());
         assert!(info.artwork_pending);
         app.request_cover(info.id.clone(), None);
-        let edge = app.cover_edge();
         app.apply(Response::Cover {
-            id: info.id.clone(), art: Some(Cover::solid(32, 32)), artwork_url: None, edge,
+            id: info.id.clone(), art: Some(Cover::solid(32, 32)), artwork_url: None,
         });
         assert!(app.media_info().artwork.is_some());
         assert!(!app.media_info().artwork_pending, "the title and cover can now be published together");
@@ -1691,10 +1731,9 @@ fn system_media_controls_publish_track_and_use_the_existing_queue_and_seek_paths
         assert!(app.media_info().artwork.is_none(), "the next title must not inherit the previous cover");
         assert!(app.media_info().artwork_pending);
         app.request_cover("song-1".into(), None);
-        let edge = app.cover_edge();
-        app.apply(Response::Cover { id: "song-0".into(), art: None, artwork_url: None, edge });
+        app.apply(Response::Cover { id: "song-0".into(), art: None, artwork_url: None });
         assert!(app.media_info().artwork_pending, "a stale response cannot release a newer title");
-        app.apply(Response::Cover { id: "song-1".into(), art: None, artwork_url: None, edge });
+        app.apply(Response::Cover { id: "song-1".into(), art: None, artwork_url: None });
         assert!(!app.media_info().artwork_pending, "a failed image fetch releases the title");
     }
     app.handle_media(MediaCommand::Previous);
@@ -1897,7 +1936,7 @@ fn cover_requests_wait_for_music_metadata_and_use_video_only_as_fallback() {
         app.apply_watch("song-0", watch);
         let covers: Vec<_> = requests.try_iter().filter(|request| matches!(request, Request::Cover { .. })).collect();
         assert_eq!(covers.len(), 1);
-        assert!(matches!(&covers[0], Request::Cover { id, artwork_url, edge: crate::source::cover::CELL_EDGE }
+        assert!(matches!(&covers[0], Request::Cover { id, artwork_url }
             if id == "song-0" && artwork_url.as_deref() == expected));
     }
 }
@@ -1905,26 +1944,25 @@ fn cover_requests_wait_for_music_metadata_and_use_video_only_as_fallback() {
 #[test]
 fn loaded_cover_source_updates_discord_and_late_images_cannot_replace_it() {
     let (mut app, driver, requests) = fixture();
-    app.image_renderer = ImageRenderer::Kitty;
     let sleeve = "https://example.com/sleeve.jpg";
     app.play_track(track(0), false);
     state(&driver, PlayState::Playing, Duration::from_secs(10));
     app.apply_watch("song-0", Ok(Watch { artwork_url: Some(sleeve.into()), ..Default::default() }));
-    app.apply(Response::Cover { id: "song-0".into(), art: Some(Cover::solid(544, 544)), artwork_url: Some(sleeve.into()), edge: crate::source::cover::MAX_EDGE });
+    app.apply(Response::Cover { id: "song-0".into(), art: Some(Cover::solid(544, 544)), artwork_url: Some(sleeve.into()) });
     assert_eq!(app.cover.as_ref().unwrap().width, 544);
     assert_eq!(app.activity().unwrap().artwork_url.as_deref(), Some(sleeve));
-    app.apply(Response::Cover { id: "old-song".into(), art: Some(Cover::solid(10, 10)), artwork_url: None, edge: crate::source::cover::MAX_EDGE });
+    app.apply(Response::Cover { id: "old-song".into(), art: Some(Cover::solid(10, 10)), artwork_url: None });
     assert_eq!(app.activity().unwrap().artwork_url.as_deref(), Some(sleeve));
     assert_eq!(app.cover.as_ref().unwrap().width, 544);
 
     // A failed Music fetch can still return a decoded video thumbnail.
-    app.apply(Response::Cover { id: "song-0".into(), art: Some(Cover::solid(720, 720)), artwork_url: None, edge: crate::source::cover::MAX_EDGE });
+    app.apply(Response::Cover { id: "song-0".into(), art: Some(Cover::solid(720, 720)), artwork_url: None });
     assert_eq!(app.activity().unwrap().artwork_url.as_deref(), Some(sleeve), "video fallback pixels must not replace Discord's native Music artwork");
     assert_eq!(app.cover.as_ref().unwrap().width, 720);
     app.stop();
     requests.try_iter().for_each(drop);
     app.apply_watch("song-0", Ok(Watch::default()));
-    app.apply(Response::Cover { id: "song-0".into(), art: Some(Cover::solid(544, 544)), artwork_url: Some(sleeve.into()), edge: crate::source::cover::MAX_EDGE });
+    app.apply(Response::Cover { id: "song-0".into(), art: Some(Cover::solid(544, 544)), artwork_url: Some(sleeve.into()) });
     assert!(app.cover.is_none() && app.activity().is_none());
     assert!(requests.try_iter().all(|request| !matches!(request, Request::Cover { .. })));
 }
@@ -1989,105 +2027,43 @@ fn precision_cover_volume_uses_one_percent_steps_and_accumulates_rapid_wheel_inp
 }
 
 #[test]
-fn artwork_renderer_choices_reach_the_encoder_and_respect_modal_and_text_fallbacks() {
-    use ratatui::{Terminal, backend::TestBackend};
-    use ImageRenderer::{Automatic, Kitty, PixelArt, Sixel};
-
-    for (sixel, kitty, renderer, expected) in [
-        (false, false, Automatic, None),
-        (true, false, Automatic, Some(Sixel)),
-        (false, true, Automatic, Some(Kitty)),
-        (false, false, Sixel, Some(Sixel)),
-        (false, true, Sixel, Some(Sixel)),
-        (true, false, Kitty, Some(Kitty)),
-        (true, false, PixelArt, None),
-        (false, true, PixelArt, None),
-    ] {
-        let (mut app, _driver, _requests) = fixture();
-        queue(&mut app, RepeatMode::Off, 0);
-        app.cover = Some(Cover::from_rgb(2, 2, [180, 90, 60].repeat(4)));
-        app.cover_size = CoverSize::Full;
-        app.graphics = Graphics { sixel, kitty, cell: (8, 16) };
-        app.image_renderer = renderer;
-        let mut terminal = Terminal::new(TestBackend::new(48, 18)).unwrap();
-        let mut mouse = crate::ui::MouseMap::default();
-        terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
-
-        let mut output = Vec::new();
-        crate::paint_cover(&mut app, &mut output).unwrap();
-        let output = String::from_utf8(output).unwrap();
-        assert_eq!(output.contains("\x1bPq"), expected == Some(Sixel), "{renderer:?}");
-        assert_eq!(output.contains("\x1b_Ga=T"), expected == Some(Kitty), "{renderer:?}");
-        assert_eq!(app.images.is_empty(), expected.is_none());
-        let mut unchanged = Vec::new();
-        crate::paint_cover(&mut app, &mut unchanged).unwrap();
-        assert!(unchanged.is_empty(), "unchanged covers must not be re-encoded");
-
-        terminal.backend_mut().resize(32, 12);
-        terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
-        assert_eq!(app.image_needs_clearing(), expected.is_some(), "resizing must replace old placements");
-        app.invalidate_image();
-        let mut resized = Vec::new();
-        crate::paint_cover(&mut app, &mut resized).unwrap();
-        assert_eq!(resized.is_empty(), expected.is_none());
-
-        app.overlay = Overlay::Settings;
-        terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
-        assert!(app.images.is_empty(), "a cover cannot show through Settings");
-        assert_eq!(app.image_needs_clearing(), expected.is_some());
-        app.invalidate_image();
-
-        app.overlay = Overlay::None;
-        app.cover_style = CoverStyle::ColoredAscii;
-        terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
-        assert!(app.images.is_empty(), "colored text must override bitmap modes");
-        let mut text = Vec::new();
-        crate::paint_cover(&mut app, &mut text).unwrap();
-        assert!(text.is_empty());
-    }
-}
-
-#[test]
-fn home_and_search_use_sixel_thumbnails_and_keep_the_terminal_cell_fallback() {
+fn covers_are_drawn_as_text_on_every_page_and_never_through_settings() {
     use crate::source::catalog::search::{Filter, Item};
     use ratatui::{Terminal, backend::TestBackend};
 
+    let (mut app, _driver, _requests) = fixture();
+    queue(&mut app, RepeatMode::Off, 0);
+    let card = Card {
+        title: "Cover fixture".into(), subtitle: "Artist".into(),
+        art: Some("https://example.invalid/cover.jpg".into()),
+        duration: None, artist_ref: None, additional_artists: Vec::new(),
+        target: Target::Play { video_id: "song-0".into() },
+    };
+    let key = card.art_key().to_string();
+    app.apply_home(vec![Shelf { title: "Albums for you".into(), cards: vec![card.clone()] }]);
+    app.search_items = vec![Item { card, kind: Filter::Songs, track: Some(track(0)), live: false }];
+    app.art.want(&key);
+    app.art.store(key, Some(Cover::from_rgb(2, 2, [180, 90, 60].repeat(4))));
+    let mut terminal = Terminal::new(TestBackend::new(100, 36)).unwrap();
+    let mut mouse = crate::ui::MouseMap::default();
+    let mut cells = |app: &mut App| {
+        terminal.draw(|frame| crate::ui::render(frame, app, &mut mouse)).unwrap();
+        let color = ratatui::style::Color::Rgb(180, 90, 60);
+        terminal.backend().buffer().content.iter().filter(|cell| cell.symbol() == "▀" && cell.fg == color).count()
+    };
     for view in [View::Home, View::Tracks] {
-        for renderer in [ImageRenderer::Automatic, ImageRenderer::Sixel, ImageRenderer::Kitty, ImageRenderer::PixelArt] {
-            let (mut app, _driver, _requests) = fixture();
-            let card = Card {
-                title: "Cover fixture".into(), subtitle: "Artist".into(),
-                art: Some("https://example.invalid/cover.jpg".into()),
-                duration: None, artist_ref: None, additional_artists: Vec::new(),
-                target: Target::Play { video_id: "song-0".into() },
-            };
-            let key = card.art_key().to_string();
-            app.apply_home(vec![Shelf { title: "Albums for you".into(), cards: vec![card.clone()] }]);
-            app.search_items = vec![Item { card, kind: Filter::Songs, track: Some(track(0)), live: false }];
-            app.art.want(&key);
-            app.art.store(key.clone(), Some(Cover::from_rgb(2, 2, [180, 90, 60].repeat(4))));
-            app.view = view;
-            app.graphics = Graphics { sixel: true, kitty: false, cell: (8, 16) };
-            app.image_renderer = renderer;
-            let mut terminal = Terminal::new(TestBackend::new(100, 36)).unwrap();
-            let mut mouse = crate::ui::MouseMap::default();
-            terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
-            let bitmap = renderer != ImageRenderer::PixelArt;
-            assert_eq!(app.images.iter().any(|image| image.source == ImageSource::Card(key.clone())), bitmap,
-                "missing bitmap thumbnail in {view:?} with {renderer:?}");
-            let mut output = Vec::new();
-            crate::paint_cover(&mut app, &mut output).unwrap();
-            let output = String::from_utf8(output).unwrap();
-            assert_eq!(output.contains("\x1bPq"), bitmap && renderer != ImageRenderer::Kitty);
-            assert_eq!(output.contains("\x1b_Ga=T"), renderer == ImageRenderer::Kitty);
-            terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
-            assert!(app.images_to_paint().is_empty(), "unchanged thumbnail should stay on screen");
-            app.overlay = Overlay::Settings;
-            terminal.draw(|frame| crate::ui::render(frame, &mut app, &mut mouse)).unwrap();
-            assert!(app.images.is_empty());
-            assert_eq!(app.image_needs_clearing(), bitmap);
-        }
+        app.view = view;
+        assert!(cells(&mut app) > 0, "missing thumbnail in {view:?}");
     }
+    app.view = View::Playing;
+    app.cover = Some(Cover::from_rgb(2, 2, [180, 90, 60].repeat(4)));
+    app.cover_size = CoverSize::Full;
+    assert!(cells(&mut app) > 0);
+    app.overlay = Overlay::Settings;
+    assert_eq!(cells(&mut app), 0, "a cover cannot show through Settings");
+    app.overlay = Overlay::None;
+    app.cover_style = CoverStyle::ColoredAscii;
+    assert_eq!(cells(&mut app), 0);
 }
 
 #[test]
@@ -2095,21 +2071,16 @@ fn cover_clicks_toggle_playback_and_precision_wheels_only_target_visible_current
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use crate::ui::MouseMap;
     use ratatui::{Terminal, backend::TestBackend};
-    for (width, height, style, full, sixel, kitty) in [
-        (132, 42, CoverStyle::Pixel, false, false, false),
-        (132, 42, CoverStyle::ColoredAscii, false, false, false),
-        (60, 24, CoverStyle::Pixel, false, false, false),
-        (60, 24, CoverStyle::Pixel, true, false, false),
-        (132, 42, CoverStyle::Pixel, false, true, false),
-        (132, 42, CoverStyle::Pixel, false, false, true),
-        (60, 24, CoverStyle::Pixel, false, false, true),
-        (60, 24, CoverStyle::Pixel, true, true, false),
+    for (width, height, style, full) in [
+        (132, 42, CoverStyle::Pixel, false),
+        (132, 42, CoverStyle::ColoredAscii, false),
+        (60, 24, CoverStyle::Pixel, false),
+        (60, 24, CoverStyle::Pixel, true),
     ] {
         let (mut app, driver, requests) = fixture();
         queue(&mut app, RepeatMode::Off, 0);
         app.cover = Some(Cover::solid(32, 32));
         app.cover_style = style;
-        app.graphics = Graphics { sixel, kitty, cell: (9, 20) };
         if full { app.cover_size = CoverSize::Full; }
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let mut mouse = MouseMap::default();
@@ -2792,7 +2763,7 @@ fn late_content_for_a_skipped_song_does_not_replace_the_current_song() {
     app.play_track(track(0), false);
     app.play_track(track(1), false);
     app.apply(Response::Lyrics { video_id: "song-0".into(), lyrics: Ok(Lyrics { text: "old lyric".into(), source: None, timed: Vec::new() }) });
-    app.apply(Response::Cover { id: "song-0".into(), art: Some(Cover::from_rgb(1, 1, vec![255, 0, 0])), artwork_url: None, edge: crate::source::cover::CELL_EDGE });
+    app.apply(Response::Cover { id: "song-0".into(), art: Some(Cover::from_rgb(1, 1, vec![255, 0, 0])), artwork_url: None });
     assert!(matches!(app.now.as_ref().unwrap().lyrics, Panel::Idle));
     assert!(app.cover.is_none());
     assert_eq!(app.now.as_ref().unwrap().video_id, "song-1");

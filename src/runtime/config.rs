@@ -377,50 +377,6 @@ impl OfflineSort {
     }
 }
 
-/// How bitmap artwork is sent to the terminal.
-///
-/// Automatic keeps the safe capability probe as the default. Kitty and Sixel
-/// are explicit overrides for compatible terminals whose capabilities are
-/// hidden, while PixelArt never emits graphics escapes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ImageRenderer {
-    #[default]
-    Automatic,
-    Kitty,
-    Sixel,
-    PixelArt,
-}
-
-impl ImageRenderer {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Automatic => "Automatic",
-            Self::Kitty => "Kitty",
-            Self::Sixel => "SIXEL",
-            Self::PixelArt => "Pixel art",
-        }
-    }
-
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Automatic => Self::Kitty,
-            Self::Kitty => Self::Sixel,
-            Self::Sixel => Self::PixelArt,
-            Self::PixelArt => Self::Automatic,
-        }
-    }
-
-    pub const fn previous(self) -> Self {
-        match self {
-            Self::Automatic => Self::PixelArt,
-            Self::Kitty => Self::Automatic,
-            Self::Sixel => Self::Kitty,
-            Self::PixelArt => Self::Sixel,
-        }
-    }
-}
-
 impl CoverStyle {
     pub const fn label(self) -> &'static str {
         match self {
@@ -459,7 +415,6 @@ pub struct Settings {
     /// Show keyboard shortcuts beside buttons and in contextual menus.
     pub show_key_hints: bool,
     pub cover_style: CoverStyle,
-    pub image_renderer: ImageRenderer,
     /// Player volume, from `0.0` (muted) to `1.0` (100%).
     pub volume: f32,
     /// Stable CPAL device id. `None` follows the operating-system default.
@@ -487,7 +442,6 @@ impl Default for Settings {
             precision_volume: false,
             show_key_hints: true,
             cover_style: CoverStyle::default(),
-            image_renderer: ImageRenderer::default(),
             volume: 1.0,
             output_device: None,
             parallel_downloads: DEFAULT_PARALLEL_DOWNLOADS,
@@ -731,7 +685,6 @@ mod tests {
         assert!(!settings.precision_volume);
         assert!(settings.show_key_hints);
         assert_eq!(settings.cover_style, CoverStyle::Pixel);
-        assert_eq!(settings.image_renderer, ImageRenderer::Automatic);
         assert_eq!(settings.volume, 1.0);
         assert_eq!(settings.output_device, None);
 
@@ -741,7 +694,6 @@ mod tests {
         assert!(!legacy.precision_volume);
         assert!(legacy.show_key_hints);
         assert_eq!(legacy.cover_style, CoverStyle::Pixel);
-        assert_eq!(legacy.image_renderer, ImageRenderer::Automatic);
         assert_eq!(legacy.volume, 1.0);
         assert_eq!(legacy.output_device, None);
         assert_eq!(legacy.terminal_host, TerminalHost::Native);
@@ -757,7 +709,6 @@ mod tests {
             precision_volume: true,
             show_key_hints: false,
             cover_style: CoverStyle::ColoredAscii,
-            image_renderer: ImageRenderer::Kitty,
             volume: 0.65,
             output_device: Some("Wasapi:test-output".to_string()),
             parallel_downloads: 3,
@@ -777,7 +728,6 @@ mod tests {
         assert!(settings.precision_volume);
         assert!(!settings.show_key_hints);
         assert_eq!(settings.cover_style, CoverStyle::ColoredAscii);
-        assert_eq!(settings.image_renderer, ImageRenderer::Kitty);
         assert_eq!(settings.terminal_host, TerminalHost::WindowsTerminal);
         assert_eq!(settings.volume, 0.65);
         assert_eq!(
@@ -821,23 +771,13 @@ mod tests {
     }
 
     #[test]
-    fn image_renderers_cycle_and_use_stable_config_names() {
-        assert_eq!(ImageRenderer::Automatic.next(), ImageRenderer::Kitty);
-        assert_eq!(ImageRenderer::Kitty.next(), ImageRenderer::Sixel);
-        assert_eq!(ImageRenderer::Sixel.next(), ImageRenderer::PixelArt);
-        assert_eq!(ImageRenderer::PixelArt.next(), ImageRenderer::Automatic);
-        assert_eq!(ImageRenderer::Automatic.previous(), ImageRenderer::PixelArt);
-        assert_eq!(ImageRenderer::PixelArt.previous(), ImageRenderer::Sixel);
-        assert_eq!(ImageRenderer::Sixel.previous(), ImageRenderer::Kitty);
-        assert_eq!(ImageRenderer::Kitty.previous(), ImageRenderer::Automatic);
-        assert_eq!(
-            serde_json::to_string(&ImageRenderer::PixelArt).unwrap(),
-            "\"pixel-art\""
-        );
-        let settings: Settings = serde_json::from_str(r#"{"image_renderer":"sixel"}"#).unwrap();
-        assert_eq!(settings.image_renderer, ImageRenderer::Sixel);
-        let body = serde_json::to_string(&settings).unwrap();
-        assert!(body.contains(r#""image_renderer":"sixel""#));
+    fn the_retired_image_setting_preserves_other_settings_and_is_not_saved() {
+        for renderer in ["automatic", "kitty", "sixel", "pixel-art"] {
+            let body = format!(r#"{{"image_renderer":"{renderer}","volume":0.4,"cover_style":"colored-ascii"}}"#);
+            let settings: Settings = serde_json::from_str(&body).unwrap();
+            assert_eq!((settings.volume, settings.cover_style), (0.4, CoverStyle::ColoredAscii));
+            assert!(!serde_json::to_string(&settings).unwrap().contains("image_renderer"));
+        }
     }
 
     #[test]

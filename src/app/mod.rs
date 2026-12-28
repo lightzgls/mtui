@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use crate::runtime::config;
 use crate::terminal::graphics::art::ArtCache;
-use crate::runtime::config::{CoverStyle, ImageRenderer};
+use crate::runtime::config::CoverStyle;
 use crate::desktop::discord::Presence;
 use crate::terminal::graphics::Graphics;
 use crate::player::{OutputDevice, Player};
@@ -46,7 +46,7 @@ pub(crate) use browse::selection::SongClick;
 pub(crate) use controls::menu::{account_menu_items, app_menu_items, keyboard_help_items};
 
 pub use browse::artist::ArtistView;
-pub use artwork::{CardShape, CoverSize, ImageBound, ImagePlan, ImageSource, PlannedImage};
+pub use artwork::{CardShape, CoverSize};
 pub use controls::input::{ArtistCreditSource, MouseAction, POINTER_SCALE};
 pub use controls::menu::{Menu, MenuItem, MenuPage};
 pub use browse::navigation::{Mode, View};
@@ -143,7 +143,6 @@ pub struct App {
     /// Visual language used for the current song's large cover.
     pub cover_style: CoverStyle,
     /// User-selected terminal bitmap backend.
-    pub image_renderer: ImageRenderer,
     pub terminal_host: config::TerminalHost,
     /// Outputs currently advertised by the operating system.
     output_devices: Vec<OutputDevice>,
@@ -154,17 +153,6 @@ pub struct App {
     muted: bool,
     volume_before_mute: f32,
     volume_save: Option<(Instant, f32)>,
-    /// Where the renderer wants the cover painted as real pixels, set on every
-    /// frame the terminal-image path runs. `None` on the half-block path, which
-    /// needs no help from the event loop.
-    pub images: Vec<PlannedImage>,
-    /// The plan currently on screen. Pixels are not part of ratatui's buffer,
-    /// so they persist until something paints over them -- meaning an unchanged
-    /// pane must *not* be repainted every frame.
-    painted: Vec<PlannedImage>,
-    /// Pixel content changed while its old placement still needs clearing.
-    dirty_images: Vec<ImageSource>,
-    painted_with_kitty: bool,
 
     /// Which list the main pane is showing.
     pub view: View,
@@ -326,7 +314,7 @@ impl App {
         } else {
             settings.volume
         };
-        let mut app = Self {
+        Self {
             // Browse, not Editing: the program now opens on a page there is
             // something to do with, and the keys that move around it are bare
             // letters the search box would otherwise swallow.
@@ -353,23 +341,18 @@ impl App {
             cover_id: None,
             graphics,
             cover_size: CoverSize::default(),
-            splits: crate::ui::Splits { layout: settings.layout },
+            splits: crate::ui::Splits { layout: settings.layout, ..Default::default() },
             theme: settings.theme,
             offline_sort: settings.offline_sort,
             remember_view: false,
             auto_update: settings.auto_update,
             cover_style: settings.cover_style,
-            image_renderer: settings.image_renderer,
             terminal_host: settings.terminal_host,
             output_devices,
             output_device,
             muted,
             volume_before_mute,
             volume_save: None,
-            images: Vec::new(),
-            painted: Vec::new(),
-            dirty_images: Vec::new(),
-            painted_with_kitty: false,
             view: View::Home,
             library: library::State::default(),
             home: Vec::new(),
@@ -413,10 +396,7 @@ impl App {
             presence,
             player,
             source,
-        };
-
-        app.sync_art_resolution(app.cover_edge());
-        app
+        }
     }
 
 

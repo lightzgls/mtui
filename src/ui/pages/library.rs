@@ -342,12 +342,10 @@ pub(in crate::ui) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse:
     let offset = collection.offset;
     let selected = collection.selected;
     let mut wanted = Vec::new();
-    let use_images = app.protocol_images() && !app.overlay.is_open() && app.menu().is_none();
     let mut tiles = Tiles {
         shape,
         art: &app.art,
         wanted: &mut wanted,
-        images: use_images.then_some((&mut app.images, app.graphics)),
     };
     for (slot, item) in app
         .library

@@ -167,7 +167,7 @@ fn thumbnail_url(header: &Value) -> Option<String> {
     candidates.sort_by_key(|(width, _)| *width);
     candidates
         .iter()
-        .find(|(width, _)| *width >= crate::terminal::graphics::art::EDGE as u64)
+        .find(|(width, _)| *width >= crate::terminal::graphics::art::SOURCE_EDGE)
         .or_else(|| candidates.last())
         .map(|(_, url)| (*url).to_string())
 }

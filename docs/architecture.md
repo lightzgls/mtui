@@ -59,8 +59,8 @@ src/
   session/                 Saved sessions, their renewal, and the sign-in webview
   desktop/                 Media controls, tray, Discord, and clipboard
   runtime/                 Configuration, diagnostics, process locking, and updates
-  terminal/                Console, input, frame pacing, and terminal graphics support
-    graphics/              Terminal capability detection, image caching, Kitty, and Sixel
+  terminal/                Console, input, and frame pacing
+    graphics/              Character size detection and cover caching
   bin/mtui-sign-in.rs       Standalone sign-in executable
 crates/mtui-resolver/       Stream URL resolution and validation
 ```

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
-use crate::source::Track;
+use crate::source::{Track, UNKNOWN_ARTIST};
 use crate::source::catalog::home::{self, Card, Target};
 use crate::source::http::Http;
 use crate::source::youtube::innertube::{flex_runs, parse_duration};
@@ -91,7 +91,7 @@ pub fn fetch(http: &Http, query: &str, filter: Filter, limit: usize) -> Result<V
             let requests = categories.iter().map(|category|category_request(http, cookies.as_ref(), query, *category)).collect::<Result<Vec<_>>>()?;
             let results = http.send_many(requests, |index, status, raw| {
                 if !(200..300).contains(&status) { bail!("optional search category refused: HTTP {status}"); }
-                Ok(parse(&serde_json::from_slice(raw)?, categories[index], 5))
+                Ok(parse(&crate::source::http::json::page(raw)?, categories[index], 5))
             })?;
             let mut seen: HashSet<_> = items.iter().map(|item|item.card.art_key().to_string()).collect();
             for more in results.into_iter().flatten() {
@@ -111,12 +111,11 @@ fn fetch_category(
     limit: usize,
 ) -> Result<Vec<Item>> {
     let request = category_request(http, cookies, query, filter)?;
-    let (status, raw) = http.send(request)?;
+    let (status, page) = http.read_page(request, &[])?;
     if !(200..300).contains(&status) {
         bail!("YouTube Music search refused the request: HTTP {status}");
     }
-    let json = serde_json::from_slice(&raw)?;
-    Ok(parse(&json, filter, limit))
+    Ok(parse(&page?, filter, limit))
 }
 
 fn category_request(http: &Http, cookies: Option<&Cookies>, query: &str, filter: Filter) -> Result<reqwest::RequestBuilder> {
@@ -221,13 +220,28 @@ pub(in crate::source) fn parse(json: &Value, filter: Filter, limit: usize) -> Ve
                 hero["navigationEndpoint"] = endpoint.clone();
             }
             hero["thumbnailRenderer"] = top["thumbnail"].clone();
+            let mut artist = None;
             if let Some(card) = home::parse_card(&json!({"musicTwoRowItemRenderer": hero})) {
+                if let Target::Artist { artist: named } = &card.target {
+                    artist = Some(named.clone());
+                }
                 let kind = classify(&card, "");
                 let track = card.track();
                 items.push(Item { card, kind, track, live: is_live(&top["subtitleBadges"]) });
             }
             if let Some(rows) = top["contents"].as_array() {
-                items.extend(rows.iter().filter_map(|row| item(row, "")));
+                items.extend(rows.iter().filter_map(|row| {
+                    let mut item = item(row, "")?;
+                    // An artist's own songs come without a name.
+                    if let (Some(artist), Some(track)) = (&artist, item.track.as_mut())
+                        && track.uploader == UNKNOWN_ARTIST
+                    {
+                        item.card.credit(artist);
+                        track.uploader = artist.name.clone();
+                        track.artist_ref = Some(artist.clone());
+                    }
+                    Some(item)
+                }));
             }
             return;
         }
@@ -341,6 +355,37 @@ mod tests {
         ]);
         assert_eq!(items[3].track.as_ref().unwrap().uploader, "Radiohead");
         assert_eq!(parse(&data, Filter::Videos, 60).len(), 1);
+    }
+
+    /// YouTube Music sends these as "Song • 3:38": the length is not an artist,
+    /// and the name is only in the result above them.
+    #[test]
+    fn songs_under_an_artist_result_are_credited_to_them() {
+        let runs = |text: &str| json!({"runs": [{"text": text}]});
+        let column = |text: &str| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": runs(text)}});
+        let card = |page: &str, id: &str, subtitle: &str| {
+            let data = json!({"contents": [{"musicCardShelfRenderer": {
+                "title": {"runs": [{"text": "Nujabes", "navigationEndpoint": {"browseEndpoint": {
+                    "browseId": id,
+                    "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": page}}
+                }}}]},
+                "subtitle": runs(subtitle),
+                "contents": [{"musicResponsiveListItemRenderer": {
+                    "playlistItemData": {"videoId": "song1234567"},
+                    "flexColumns": [column("silver morning"), column("Song • 3:38"), column("2.2M plays")]
+                }}]
+            }}]});
+            parse(&data, Filter::Songs, 20).remove(0)
+        };
+        let song = card("MUSIC_PAGE_TYPE_ARTIST", "UCnujabes", "Artist • 42.4M monthly audience");
+        let track = song.track.unwrap();
+        assert_eq!((track.uploader.as_str(), song.card.detail().contains("Nujabes")), ("Nujabes", true));
+        assert_eq!(track.artist_ref.unwrap().endpoint.browse_id, "UCnujabes");
+        assert_eq!(song.card.duration, Some(std::time::Duration::from_secs(218)));
+        // Under an album there is nobody to name, and still no length as a name.
+        let song = card("MUSIC_PAGE_TYPE_ALBUM", "MPREalbum", "Album • Nujabes • 2005");
+        assert_eq!(song.track.unwrap().uploader, UNKNOWN_ARTIST);
+        assert_eq!(song.card.type_name(), "Song");
     }
 
     #[test]

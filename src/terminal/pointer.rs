@@ -38,12 +38,22 @@ impl Pointer {
         self.last_click = None;
     }
 
+    /// Whether the border between two panes is being dragged.
+    pub fn resizing(&self) -> bool {
+        matches!(self.capture, Some(Capture::Divider(..)))
+    }
+
     pub fn handle(&mut self, app: &mut App, mouse: &MouseMap, event: MouseEvent) -> Result<()> {
         self.handle_at(app, mouse, event, Instant::now())
     }
 
     pub(crate) fn handle_at(&mut self, app: &mut App, mouse: &MouseMap, event: MouseEvent, at: Instant) -> Result<()> {
         let (x, y) = (event.column, event.row);
+        app.splits.active = match self.capture {
+            Some(Capture::Divider(split, _)) => Some(split),
+            None if !app.overlay.is_open() && app.menu().is_none() => mouse.divider_at(x, y).map(|(split, _)| split),
+            _ => None,
+        };
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.capture = None;

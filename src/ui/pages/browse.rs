@@ -14,6 +14,7 @@ use crate::source::catalog::collection::{Details, PAGE_SIZE};
 use crate::ui::shell;
 use crate::ui::cards::{Tiles, artist_regions, render_tile, underline_artist};
 use crate::ui::mouse::{MouseMap, MouseTarget};
+use crate::ui::palette::{ACCENT, row_title, select_row};
 use crate::ui::text::{clock, display_width, focused_text, truncate};
 
 #[cfg(test)]
@@ -76,11 +77,9 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
     let layout = regions(inner, app.browsing.is_some(), !app.results.is_empty());
     let visible = usize::from(layout.list.height / layout.row_height.max(1));
     app.clamp_scroll(visible);
-    let use_images = app.protocol_images() && !app.overlay.is_open() && app.menu().is_none();
     let art_key = app.collection_art_key().unwrap_or("").to_owned();
     let mut wanted = Vec::new();
     let busy = app.page_loading();
-    let mut images = use_images.then_some((&mut app.images, app.graphics));
     let title = app.browsing.as_deref().unwrap_or(&app.query);
     draw(
         frame,
@@ -99,7 +98,6 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
             shape: CardShape::Tile,
             art: &app.art,
             wanted: &mut wanted,
-            images: images.take(),
         },
         mouse,
         app.graphics,
@@ -185,10 +183,8 @@ pub(super) fn render_offline(frame: &mut Frame, app: &mut App, area: Rect, mouse
         return;
     }
 
-    let images = app.protocol_images() && !app.overlay.is_open() && app.menu().is_none();
     let mut tiles = Tiles {
         shape: CardShape::Tile, art: &app.art, wanted: &mut Vec::new(),
-        images: images.then_some((&mut app.images, app.graphics)),
     };
     let mut wanted = Vec::new();
     if let Some(track) = current && !cover.is_empty() {
@@ -198,10 +194,10 @@ pub(super) fn render_offline(frame: &mut Frame, app: &mut App, area: Rect, mouse
     for (slot, (index, track)) in tracks.iter().enumerate() {
         let row = Rect::new(layout.list.x, layout.list.y + slot as u16 * layout.row_height,
             layout.list.width, layout.row_height);
-        draw_song_row(
-            frame, row, track, (index + 1).to_string(),
-            *index == history.selected, &mut tiles, app.graphics,
-        );
+        // An album row borrows the id of its first song, and is not that song.
+        let playing = albums.is_none() && track.id == tiles.art.playing;
+        let song = SongRow { track, marker: (index + 1).to_string(), selected: *index == history.selected, playing, album: None };
+        draw_song_row(frame, row, song, &mut tiles, app.graphics);
         mouse.targets.push(MouseTarget::Area(row, open_row(*index)));
         if row.height >= 2 && row.width >= 40 {
             wanted.push(track.id.clone());
@@ -286,15 +282,10 @@ fn draw(
             list.width,
             layout.row_height,
         );
-        let artist = song_row(
-            frame,
-            row,
-            track,
-            index,
-            page.selected == index,
-            tiles,
-            graphics,
-        );
+        let mut song = SongRow::new(track, index, page.selected == index, tiles.art);
+        song.album = page.details.filter(|details| details.album)
+            .and_then(|details| Some((page.art_key, details.art.as_deref()?)));
+        let artist = draw_song_row(frame, row, song, tiles, graphics);
         if !page.busy {
             mouse
                 .targets
@@ -316,10 +307,10 @@ pub(super) fn square_cols(rows: u16, graphics: Graphics) -> u16 {
 
 pub(super) fn artwork(frame: &mut Frame, area: Rect, key: &str, url: Option<String>, tiles: &mut Tiles<'_>) {
     let art = tiles.art.get(key);
-    if art.is_some() || url.is_some() {
+    if (art.is_some() || url.is_some()) && !tiles.wanted.iter().any(|(wanted, _)| wanted == key) {
         tiles.wanted.push((key.to_owned(), url));
     }
-    render_tile(frame, art, key, area, &mut tiles.images);
+    render_tile(frame, art, area);
 }
 
 pub(super) fn song_row(
@@ -331,36 +322,44 @@ pub(super) fn song_row(
     tiles: &mut Tiles<'_>,
     graphics: Graphics,
 ) -> Vec<(usize, Rect)> {
-    let marker = if tiles.art.downloaded.contains(&track.id) {
-        symbols().nerd_or(Icon::Download, "DL").to_owned()
-    } else if selected {
-        ">".to_owned()
-    } else {
-        (index + 1).to_string()
-    };
-    draw_song_row(frame, area, track, marker, selected, tiles, graphics)
+    draw_song_row(frame, area, SongRow::new(track, index, selected, tiles.art), tiles, graphics)
+}
+
+struct SongRow<'a> {
+    track: &'a Track,
+    marker: String,
+    selected: bool,
+    playing: bool,
+    /// The cover of the album this page is about, by key and address. Its rows
+    /// all show it, and leave out the album name.
+    album: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> SongRow<'a> {
+    fn new(track: &'a Track, index: usize, selected: bool, art: &crate::terminal::graphics::art::ArtCache) -> Self {
+        let marker = if art.downloaded.contains(&track.id) {
+            symbols().nerd_or(Icon::Download, "DL").to_owned()
+        } else {
+            (index + 1).to_string()
+        };
+        Self { track, marker, selected, playing: track.id == art.playing, album: None }
+    }
 }
 
 fn draw_song_row(
     frame: &mut Frame,
     area: Rect,
-    track: &Track,
-    marker: String,
-    selected: bool,
+    SongRow { track, marker, selected, playing, album }: SongRow<'_>,
     tiles: &mut Tiles<'_>,
     graphics: Graphics,
 ) -> Vec<(usize, Rect)> {
-    let bg = if selected {
-        Color::from_u32(0x0025_2525)
-    } else {
-        shell::BACKGROUND
-    };
-    frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
-    let colour = tiles.art.get(&track.id).map_or(Color::Gray, |art| {
-        Color::Rgb(art.accent.0, art.accent.1, art.accent.2)
-    });
+    frame.render_widget(Block::default().style(Style::default().bg(shell::BACKGROUND)), area);
+    if selected {
+        select_row(frame, Rect { height: area.height.min(2), ..area });
+    }
+    let (marker, ink) = if playing { (symbols().play().to_owned(), ACCENT) } else { (marker, Color::DarkGray) };
     frame.render_widget(
-        Paragraph::new(marker).style(Style::default().fg(colour)),
+        Paragraph::new(marker).style(Style::default().fg(ink)),
         Rect::new(area.x, area.y, area.width.min(4), 1),
     );
     let thumb_width = if area.height >= 2 && area.width >= 40 {
@@ -369,13 +368,11 @@ fn draw_song_row(
         0
     };
     if thumb_width > 0 {
-        artwork(
-            frame,
-            Rect::new(area.x + 4, area.y, thumb_width, 2),
-            &track.id,
-            Some(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", track.id)),
-            tiles,
+        let (key, url) = album.map_or_else(
+            || (track.id.as_str(), format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", track.id)),
+            |(key, url)| (key, url.to_owned()),
         );
+        artwork(frame, Rect::new(area.x + 4, area.y, thumb_width, 2), key, Some(url), tiles);
     }
     let start = (4 + thumb_width + u16::from(thumb_width > 0)).min(area.width);
     let room = area.width.saturating_sub(start);
@@ -387,20 +384,13 @@ fn draw_song_row(
         area.height.min(2),
     );
     let title = focused_text(&track.title, usize::from(text.width), selected);
-    let metadata = match track.album.as_deref().filter(|name| !name.is_empty()) {
+    let metadata = match track.album.as_deref().filter(|name| !name.is_empty() && album.is_none()) {
         Some(album) => format!("{} • {album}", track.uploader),
         None => track.uploader.clone(),
     };
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(Span::styled(
-                title,
-                Style::default().fg(Color::White).add_modifier(if selected {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-            )),
+            Line::from(Span::styled(title, row_title(selected, playing, ACCENT))),
             Line::from(Span::styled(
                 truncate(&metadata, text.width as usize),
                 Style::default().fg(Color::Gray),
@@ -641,7 +631,10 @@ fn search_header(
                 )),
                 Line::from(Span::styled(
                     truncate(
-                        &format!("{} • {}", track.uploader, track.duration_str()),
+                        &match track.duration {
+                            Some(_) => format!("{} • {}", track.uploader, track.duration_str()),
+                            None => track.uploader.clone(),
+                        },
                         text.width as usize,
                     ),
                     Style::default().fg(Color::Gray),
@@ -682,7 +675,7 @@ mod tests {
                     title: "", art_key: "", details: Some(&details), error: None, busy: false,
                     tracks: &tracks[..len], selected: offset, offset,
                 }, &mut Tiles {
-                    shape: CardShape::Tile, art: &ArtCache::default(), wanted: &mut vec![], images: None,
+                    shape: CardShape::Tile, art: &ArtCache::default(), wanted: &mut vec![],
                 }, &mut mouse, Graphics::blocks());
             }).unwrap();
             let header: String = (0..45).map(|x| terminal.backend().buffer()[(x,0)].symbol()).collect();
@@ -741,7 +734,6 @@ mod tests {
                             shape: CardShape::Tile,
                             art: &art,
                             wanted: &mut wanted,
-                            images: None,
                         },
                         &mut mouse,
                         Graphics::blocks(),
@@ -755,6 +747,36 @@ mod tests {
             }
             let visible = regions(Rect::new(0, 0, w, h), true, true);
             assert!(wanted.len() <= usize::from(visible.list.height / visible.row_height) + 1);
+        }
+    }
+
+    #[test]
+    fn album_rows_share_its_cover_and_show_only_the_artist() {
+        let tracks: Vec<_> = ["first", "second", "third"].map(|id| Track {
+            id: id.into(), title: format!("The {id} song"), uploader: "The Band".into(),
+            duration: Some(Duration::from_secs(210)), album: Some("The Record".into()),
+            artist_ref: None, additional_artists: Vec::new(),
+        }).into();
+        for album in [true, false] {
+            let details = Details {
+                title: "A page".into(), art: Some("https://example.com/cover".into()), album, ..Default::default()
+            };
+            let (art, mut mouse, mut wanted) = (ArtCache::default(), MouseMap::default(), Vec::new());
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal.draw(|frame| draw(
+                frame, regions(frame.area(), true, true),
+                Page {
+                    title: "A page", art_key: "the-page", details: Some(&details), error: None,
+                    busy: false, tracks: &tracks, selected: 0, offset: 0,
+                },
+                &mut Tiles { shape: CardShape::Tile, art: &art, wanted: &mut wanted },
+                &mut mouse, Graphics::blocks(),
+            )).unwrap();
+            let text: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+            assert_eq!(text.matches("The Band").count(), 3);
+            assert_eq!(text.matches("The Record").count(), if album { 0 } else { 3 });
+            let keys: Vec<_> = wanted.iter().map(|(key, _)| key.as_str()).collect();
+            assert_eq!(keys, if album { vec!["the-page"] } else { vec!["the-page", "first", "second", "third"] });
         }
     }
 
@@ -787,7 +809,6 @@ mod tests {
                         shape: CardShape::Tile,
                         art: &art,
                         wanted: &mut wanted,
-                        images: None,
                     },
                     &mut mouse,
                     Graphics::blocks(),
@@ -917,7 +938,6 @@ mod tests {
                                 shape: CardShape::Tile,
                                 art: &art,
                                 wanted: &mut wanted,
-                                images: None,
                             },
                             &mut mouse,
                             Graphics::blocks(),

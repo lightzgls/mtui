@@ -9,10 +9,9 @@
 //! time the cursor moved back a row.
 //!
 //! So this is a cache, and being a cache it has to be bounded -- in entries,
-//! and more importantly in how big an entry can get. Both bounds are set for
+//! and in how big an entry can get. Both bounds are set for
 //! the same reason the rest of this program is the size it is: see [`EDGE`] and
-//! [`CAPACITY`] for the entry bound. The decoded pixels stay within eight
-//! megabytes, with smaller thumbnails on pages that show many covers.
+//! [`CAPACITY`]. Together the decoded pixels stay within 1.5 MiB.
 //!
 //! Nothing here fetches. The cache records what is wanted, the worker's art
 //! thread answers, and [`ArtCache::store`] puts the answer away -- so a slow or
@@ -22,30 +21,24 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::source::cover::Cover;
 
-/// Longest edge an entry is kept at, in image pixels.
-///
-/// Half-block rendering needs very little source detail, but Kitty paints the
-/// cached bitmap directly and commonly gives a gallery sleeve 150--250 physical
-/// pixels. Keeping 256 pixels avoids permanently throwing that detail away at
-/// decode time, without retaining the much larger player-cover source.
-pub const EDGE: u32 = 256;
-pub const CELL_EDGE: u32 = 64;
+/// Longest edge an entry is kept at, in image pixels. Drawing in text needs
+/// very little detail.
+pub const EDGE: u32 = 64;
+
+/// Which of the sizes offered in a reply to pick. The address is then changed
+/// to ask for [`EDGE`], where the server allows that.
+pub const SOURCE_EDGE: u64 = 256;
 
 /// Entries kept before the least recently wanted is dropped.
 ///
-/// Enough for a large visible grid and some recently visited cards. Resolution
-/// adapts to the working set so retaining more entries does not exceed 8 MiB.
+/// Enough for a large visible grid and some recently visited cards.
 pub(crate) const CAPACITY: usize = 128;
-const PIXEL_BUDGET: usize = 8 * 1024 * 1024;
 
-const _: () = {
-    assert!(EDGE >= 192);
-    assert!(144 * 144 * 3 * CAPACITY <= PIXEL_BUDGET);
-};
-
+#[derive(Default)]
 pub struct ArtCache {
     pub(crate) downloaded: HashSet<String>,
-    edge: u32,
+    /// The song the player is on, so lists can mark it. Empty when there is none.
+    pub(crate) playing: String,
     art: HashMap<String, Cover>,
     /// Every key that has been asked for, whether or not a picture came back.
     ///
@@ -62,28 +55,7 @@ pub struct ArtCache {
     visible: HashSet<String>,
 }
 
-impl Default for ArtCache {
-    fn default() -> Self {
-        Self {
-            downloaded: HashSet::new(),
-            edge: EDGE, art: HashMap::new(), asked: HashSet::new(),
-            recent: VecDeque::new(), visible: HashSet::new(),
-        }
-    }
-}
-
 impl ArtCache {
-    pub fn edge(&self) -> u32 { self.edge }
-
-    /// Keep small previews during upgrades; visible cards will request fresh
-    /// pixels. Downgrades release large RGB buffers immediately, without HTTP.
-    pub fn set_edge(&mut self, edge: u32) {
-        if edge == self.edge { return; }
-        if edge > self.edge { self.asked.clear(); }
-        self.edge = edge;
-        self.evict();
-    }
-
     /// Reserve the whole visible set before touching individual entries. Doing
     /// this one card at a time makes a page larger than the old cache capacity
     /// evict itself on every frame, including pictures still on screen.
@@ -136,7 +108,8 @@ impl ArtCache {
         if !self.asked.contains(&key) {
             return;
         }
-        if let Some(cover) = art {
+        if let Some(mut cover) = art {
+            cover.shrink(EDGE);
             self.art.insert(key.clone(), cover);
         }
         self.evict();
@@ -169,37 +142,12 @@ impl ArtCache {
             self.art.remove(&oldest);
             self.asked.remove(&oldest);
         }
-        // Large windows keep every visible cover, at a smaller thumbnail size,
-        // rather than cycling them in and out of memory. The pixel budget stays
-        // fixed regardless of the number of requests or decoded pictures.
-        let edge = ((PIXEL_BUDGET / (3 * self.recent.len().max(1))) as f64).sqrt() as u32;
-        for cover in self.art.values_mut() { cover.shrink(edge.min(self.edge)); }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn switching_resolution_shrinks_cached_and_late_art_then_reloads_visible_cards() {
-        let mut cache = ArtCache::default();
-        cache.want_visible(["a", "b"].into_iter());
-        cache.store("a".into(), Some(Cover::solid(EDGE, EDGE)));
-        cache.set_edge(CELL_EDGE);
-        assert_eq!(cache.get("a").unwrap().width, CELL_EDGE);
-        cache.store("b".into(), Some(Cover::solid(EDGE, EDGE)));
-        assert_eq!(cache.get("b").unwrap().width, CELL_EDGE);
-        assert!(cache.want_visible(["a", "b"].into_iter()).is_empty());
-
-        cache.set_edge(EDGE);
-        assert_eq!(cache.get("a").unwrap().width, CELL_EDGE, "keep previews during the fetch");
-        assert_eq!(cache.want_visible(["a"].into_iter()), ["a"]);
-        assert!(cache.want_visible(["a"].into_iter()).is_empty());
-        cache.store("a".into(), Some(Cover::solid(EDGE, EDGE)));
-        assert_eq!(cache.get("a").unwrap().width, EDGE);
-        assert_eq!(cache.want_visible(["b"].into_iter()), ["b"], "hidden cards upgrade when revisited");
-    }
 
     #[test]
     fn returning_to_a_page_requeues_unfinished_art_without_refetching_loaded_covers() {
@@ -222,13 +170,13 @@ mod tests {
         let mut cache = ArtCache::default();
         let keys: Vec<String> = (0..80).map(|i| i.to_string()).collect();
         assert_eq!(cache.want_visible(keys.iter().map(String::as_str)).len(), 80);
-        for key in &keys { cache.store(key.clone(), Some(Cover::solid(EDGE, EDGE))); }
+        for key in &keys { cache.store(key.clone(), Some(Cover::solid(256, 256))); }
         for _ in 0..20 {
             assert!(cache.want_visible(keys.iter().map(String::as_str)).is_empty());
             assert!(keys.iter().all(|key| cache.get(key).is_some()));
         }
         let bytes: usize = cache.art.values().map(|cover| (cover.width * cover.height * 3) as usize).sum();
-        assert!(bytes <= PIXEL_BUDGET);
+        assert_eq!(bytes, 80 * (EDGE * EDGE * 3) as usize);
         let next: Vec<String> = (80..160).map(|i| i.to_string()).collect();
         assert_eq!(cache.want_visible(next.iter().map(String::as_str)).len(), 80);
         assert!(next.iter().all(|key| cache.asked.contains(key)));

@@ -3,7 +3,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::app::{App, ArtistCreditSource, CardShape, MouseAction};
 use crate::source::catalog::search::Filter;
@@ -11,11 +11,12 @@ use crate::terminal::navigation::{Icon, current as symbols};
 use crate::ui::shell;
 use crate::ui::cards::{Tiles, artist_regions, underline_artist};
 use crate::ui::mouse::{MouseMap, MouseTarget};
-use crate::ui::palette::ambient;
+use crate::ui::palette::{ambient, row_title, select_row};
 use crate::ui::player::message;
-use crate::ui::text::{display_width, focused_text, truncate};
+use crate::ui::text::{clock, display_width, focused_text, truncate};
 
 use super::browse;
+use super::results::DURATION_WIDTH;
 
 const LIVE: &str = "LIVE";
 
@@ -103,13 +104,11 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
         return;
     }
     let accent = ambient(app);
-    let use_images = app.protocol_images() && !app.overlay.is_open() && app.menu().is_none();
     let mut wanted = Vec::new();
     let mut tiles = Tiles {
         shape: CardShape::Tile,
         art: &app.art,
         wanted: &mut wanted,
-        images: use_images.then_some((&mut app.images, app.graphics)),
     };
     for (slot, index) in (app.offset..app.search_items.len())
         .take(visible)
@@ -119,10 +118,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
         let row = Rect::new(list.x, list.y + slot as u16 * height, list.width, height);
         let selected = index == app.selected;
         if selected {
-            frame.render_widget(
-                Block::default().style(Style::default().bg(shell::SURFACE)),
-                row,
-            );
+            select_row(frame, Rect { height: height.min(2), ..row });
         }
         let thumb = if height > 1 {
             browse::square_cols(2, app.graphics)
@@ -131,7 +127,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
         } else {
             0
         };
-        let start = if thumb > 0 { thumb + 2 } else { 2 };
+        let start = if thumb > 0 { thumb + 2 } else { 0 };
         if thumb > 0 {
             browse::artwork(
                 frame,
@@ -140,35 +136,35 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut M
                 item.card.art.clone(),
                 &mut tiles,
             );
-        } else {
-            frame.render_widget(
-                Paragraph::new(if selected { ">" } else { " " }).style(Style::default().fg(accent)),
-                Rect::new(row.x, row.y, 1, 1),
-            );
         }
+        let duration = item.card.duration.filter(|_| row.width >= 48).map(clock);
+        let duration_width = if duration.is_some() { DURATION_WIDTH as u16 } else { 0 };
         let text = Rect::new(
             row.x + start,
             row.y,
-            row.width.saturating_sub(start),
+            row.width.saturating_sub(start + duration_width),
             height.min(2),
         );
+        if let Some(duration) = duration {
+            frame.render_widget(
+                Paragraph::new(duration).right_aligned().style(Style::default().fg(Color::DarkGray)),
+                Rect::new(row.right() - duration_width, row.y, duration_width, 1),
+            );
+        }
         let kind = item.label();
-        let prefix = if item.live { format!("{LIVE} · {kind} · ") } else { format!("{kind} · ") };
         let detail = item.card.detail();
         let detail = item.track.as_ref().filter(|track| !track.additional_artists.is_empty())
             .map_or(detail.as_str(), |track| track.uploader.as_str());
+        let prefix = [if item.live { LIVE } else { "" }, kind].into_iter().filter(|word| !word.is_empty())
+            .collect::<Vec<_>>().join(" · ") + if detail.is_empty() { "" } else { " · " };
         let metadata = truncate(&format!("{prefix}{detail}"), usize::from(text.width));
         let (live, rest) = metadata.split_at(if item.live && metadata.starts_with(LIVE) { LIVE.len() } else { 0 });
+        let playing = item.card.art_key() == tiles.art.playing;
+        let mark = if playing { format!("{} ", symbols().play()) } else { String::new() };
+        let title = focused_text(&item.card.title, usize::from(text.width).saturating_sub(display_width(&mark)), selected);
         frame.render_widget(
             Paragraph::new(vec![
-                Line::from(Span::styled(
-                    focused_text(&item.card.title, text.width as usize, selected),
-                    Style::default().fg(Color::White).add_modifier(if selected {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    }),
-                )),
+                Line::from(Span::styled(mark + &title, row_title(selected, playing, accent))),
                 Line::from(vec![
                     Span::styled(live, Style::default().fg(accent).add_modifier(Modifier::BOLD)),
                     Span::styled(rest, Style::default().fg(Color::Gray)),

@@ -7,20 +7,20 @@ use crate::terminal::navigation::{Icon, current as symbols};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::{App, CardShape, CoverSize, MouseAction, NowPlaying, Panel, PlannedImage, Tab};
+use crate::app::{App, CardShape, CoverSize, MouseAction, NowPlaying, Panel, Tab};
 use crate::terminal::graphics::art::ArtCache;
-use crate::terminal::graphics::Graphics;
 use crate::player::{PlayState, Snapshot};
 use crate::source::cover::Cover;
 
 use super::{Split, shell};
+use super::split::{TAB_MARK, light};
 use super::artwork::{cell_pixels, fit_cells};
 use super::cards::Tiles;
 use super::pages::home::{Hero, render_hero};
 use super::mouse::{MouseMap, MouseTarget, button_style};
-use super::palette::ambient;
+use super::palette::{ambient, tab_mark};
 use super::status::VOLUME_BAR_WIDTH;
 use super::text::{clock, display_width, marquee, padded, truncate, wrap};
 
@@ -38,8 +38,7 @@ pub(super) mod sidebar;
 /// user has open.
 ///
 /// Returns the rect the cover should be centred in, which the caller paints --
-/// the picture is not part of ratatui's buffer on the sixel path, so it cannot
-/// be drawn from here.
+/// the overlays have to be able to leave it out.
 pub(super) fn render_player(
     frame: &mut Frame,
     app: &mut App,
@@ -58,7 +57,9 @@ pub(super) fn render_player(
 
     let layout = player_layout(area, now, app.cover.as_ref(), app.splits.size(Split::PlayerWidth, area.width));
     if let Some(divider) = layout.divider {
-        mouse.targets.push(MouseTarget::Divider(divider, Split::PlayerWidth, area));
+        // The free columns beside the line count too, as one is a small target.
+        let target = Rect { x: divider.x - 1, width: 3, ..divider };
+        mouse.targets.push(MouseTarget::Divider(target, Split::PlayerWidth, area));
     }
     let identity = PlayerIdentity {
         now,
@@ -66,12 +67,7 @@ pub(super) fn render_player(
         cover: app.cover.as_ref(),
         accent: ambient(app),
     };
-    let images = if app.protocol_images() && !app.overlay.is_open() && app.menu().is_none() {
-        Some((&mut app.images, app.graphics))
-    } else {
-        None
-    };
-    render_player_identity(frame, identity, &layout, images);
+    render_player_identity(frame, identity, &layout);
     register_player_identity_targets(mouse, now, &layout);
     if app.cover.is_some() && !app.overlay.is_open() && app.menu().is_none()
         && let Some(hero) = layout.hero
@@ -80,6 +76,9 @@ pub(super) fn render_player(
         mouse.targets.push(MouseTarget::Cover(Rect::new(
             hero.x, hero.y, (height * 2).min(hero.width), height,
         )));
+    }
+    if let Some(divider) = layout.divider.filter(|_| app.splits.active == Some(Split::PlayerWidth)) {
+        light(frame, divider);
     }
     player_split::render(frame, app, layout.panel, mouse);
     layout.art
@@ -129,7 +128,6 @@ pub(super) fn render_player_identity(
     frame: &mut Frame,
     identity: PlayerIdentity<'_>,
     layout: &shell::PlayerAreas,
-    images: Option<(&mut Vec<PlannedImage>, Graphics)>,
 ) {
     let PlayerIdentity {
         now,
@@ -147,23 +145,11 @@ pub(super) fn render_player_identity(
                 snap: snap.clone(),
             },
             hero,
-            images,
         );
     }
     if let Some(divider) = layout.divider {
-        frame.render_widget(
-            Paragraph::new(
-                (0..divider.height)
-                    .map(|_| {
-                        Line::from(Span::styled(
-                            "│",
-                            Style::default().fg(Color::from_u32(0x0028_2828)),
-                        ))
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            divider,
-        );
+        frame.render_widget(Block::new().borders(Borders::LEFT)
+            .border_style(Style::default().fg(shell::EDGE)), divider);
     }
     if let Some(info) = layout.info {
         render_track_info(frame, now, snap, info, accent);
@@ -376,18 +362,17 @@ pub(super) fn render_tabbed_panel(frame: &mut Frame, app: &mut App, area: Rect, 
     // the borrow below is what stops either being asked for down there.
     let snap = app.snapshot();
     let accent = ambient(app);
-    let use_images = app.protocol_images() && !app.overlay.is_open() && app.menu().is_none();
-    let inner = shell::panel_inset(area);
-    if inner.height < 2 {
+    if area.height < 2 {
         return;
     }
+    let [tabs, _, content] = Layout::vertical([
+        Constraint::Length(2), Constraint::Length(u16::from(area.height >= 12)), Constraint::Min(0),
+    ]).areas(area);
 
     let Some(now) = app.now.as_ref() else {
         return;
     };
     mouse.targets.push(MouseTarget::PlayerPanel(area, tab));
-    let [tabs, content] =
-        Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
     render_tab_set(frame, tab, tabs, accent, mouse, choices);
     let content = if tab == Tab::Lyrics && content.height >= 4 {
         let [controls, body] = Layout::vertical([
@@ -411,7 +396,6 @@ pub(super) fn render_tabbed_panel(frame: &mut Frame, app: &mut App, area: Rect, 
         let mut wanted = Vec::new();
         let total = related::render(frame, now, content, accent, &mut Tiles {
             shape: CardShape::Tile, art: &app.art, wanted: &mut wanted,
-            images: use_images.then_some((&mut app.images, app.graphics)),
         }, mouse);
         app.want_art(wanted);
         (total, None)
@@ -449,7 +433,7 @@ fn render_body_for_tab(frame: &mut Frame, now: &NowPlaying, snap: &Snapshot,
     area: Rect, accent: Color, tab: Tab,
 ) -> (usize, Option<usize>) {
     match tab {
-        Tab::UpNext => (queue::render(frame, now, area, accent), None),
+        Tab::UpNext => (queue::render(frame, now, area, accent, snap.live), None),
         Tab::Lyrics => render_lyrics(frame, now, snap, area, area.height >= 12),
         Tab::Comments => (render_comments(frame, now, area), None),
         Tab::Related => (render_related(frame, now, area, accent), None),
@@ -466,7 +450,7 @@ pub(super) fn render_lyrics_controls(frame: &mut Frame, now: &NowPlaying, area: 
     let expand = mouse.hinted_label(&expand_label, Some("e"), area.width);
     let expand_width = (expand.width() as u16).min(area.width);
     let expand_area = Rect::new(area.right() - expand_width, area.y, expand_width, 1);
-    frame.render_widget(Paragraph::new(expand).style(Style::default().fg(accent).bg(shell::SURFACE)), expand_area);
+    frame.render_widget(Paragraph::new(expand).style(Style::default().fg(accent)), expand_area);
     mouse.targets.push(MouseTarget::Area(expand_area, MouseAction::ToggleLyricsExpanded));
     let follow = if timed && now.follow_lyrics { " Following " } else if timed { " Follow lyrics " } else if matches!(now.lyrics, Panel::Ready(_)) { " Unsynced lyrics " } else { "" };
     let follow = if symbols().nerd_enabled() && timed {
@@ -476,7 +460,8 @@ pub(super) fn render_lyrics_controls(frame: &mut Frame, now: &NowPlaying, area: 
     let follow = mouse.hinted_label(&follow, timed.then_some("f"), area.width.saturating_sub(expand_width + 1));
     let follow_width = (follow.width() as u16).min(area.width.saturating_sub(expand_width + 1));
     let follow_area = Rect::new(area.x, area.y, follow_width, 1);
-    frame.render_widget(Paragraph::new(follow).style(Style::default().fg(if timed { Color::Gray } else { Color::DarkGray })), follow_area);
+    frame.render_widget(Paragraph::new(follow)
+        .style(Style::default().fg(if timed { Color::Gray } else { Color::DarkGray })), follow_area);
     if timed && follow_width > 0 {
         mouse.targets.push(MouseTarget::Area(follow_area, MouseAction::ToggleLyricsFollow));
     }
@@ -484,19 +469,17 @@ pub(super) fn render_lyrics_controls(frame: &mut Frame, now: &NowPlaying, area: 
         && let Some(source) = &lyrics.source
     {
         let x = follow_area.right();
+        // The color of a button sets it apart already.
+        let dot = if timed { " " } else { "· " };
         let width = expand_area.x.saturating_sub(x + 1);
         if width >= 4 {
-            let source = truncate(&format!("· {}", source.split_whitespace().collect::<Vec<_>>().join(" ")), usize::from(width));
-            frame.render_widget(Paragraph::new(source).style(Style::default().fg(Color::DarkGray)),
-                Rect::new(x, area.y, width, 1));
+            let source = truncate(&format!("{dot}{}", source.split_whitespace().collect::<Vec<_>>().join(" ")), usize::from(width));
+            frame.render_widget(Line::styled(source, Style::default().fg(Color::DarkGray)), Rect::new(x, area.y, width, 1));
         }
     }
 }
 
-/// A subtle filled tab and an underline identify the open panel.
-///
-/// The fill stays behind the selected name. Its separate underline reads as
-/// the edge of the panel without filling the entire bar.
+/// The names of the panels over a line, which is marked below the open one.
 #[cfg(test)]
 pub(super) fn render_tabs(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mouse: &mut MouseMap) {
     render_tab_set(frame, open, area, ambient, mouse, &Tab::ALL);
@@ -515,7 +498,8 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
         .sum::<usize>();
     let roomy = roomy_width <= area.width as usize;
     let gaps = choices.len().saturating_sub(1);
-    let spacing = if roomy_width + gaps <= usize::from(area.width) { gaps } else { 0 };
+    let gap = if roomy_width + 2 * gaps <= usize::from(area.width) { 2 } else { usize::from(roomy_width + gaps <= usize::from(area.width)) };
+    let spacing = gap * gaps;
     let show_icons = symbols().nerd_enabled()
         && roomy_width + spacing + 2 * choices.len() <= usize::from(area.width);
     let show_tab_keys = mouse.show_key_hints()
@@ -525,23 +509,18 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
     let initials = area.width >= 12;
     let numbered_padding = if area.width >= 8 { " " } else { "" };
 
+    let line = Style::default().fg(shell::EDGE);
     let mut x = area.x;
     for (slot, &tab) in choices.iter().enumerate() {
-        if spacing > 0 && slot > 0 {
-            labels.push(Span::raw(" "));
-            rule.push(Span::raw(" "));
-            x = x.saturating_add(1);
+        if slot > 0 {
+            labels.push(Span::raw(" ".repeat(gap)));
+            rule.push(Span::styled("─".repeat(gap), line));
+            x = x.saturating_add(gap as u16);
         }
         let index = tab.index();
         let selected = tab == open;
-        let style = if selected {
-            Style::default()
-                .fg(ambient)
-                .bg(shell::BUTTON_SURFACE)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Gray).bg(shell::BUTTON_SURFACE)
-        };
+        let style = if selected { Style::default().fg(Color::White).add_modifier(Modifier::BOLD) }
+            else { Style::default().fg(Color::DarkGray) };
         // At the panel's minimum width, one leading cell per tab keeps all four
         // names visible. Extremely narrow windows retain every destination as
         // its number and initial rather than silently clipping whole tabs.
@@ -578,17 +557,10 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
         rendered = button_style(rendered, style);
         labels.extend(rendered.spans);
 
-        // Under the letters rather than under the padding, so the rule reads as
-        // belonging to the name above it rather than to the gap beside it.
-        let width = usize::from(rendered_width).saturating_sub(left.len() + right.len());
-        rule.push(Span::styled(
-            format!(
-                "{left}{}{right}",
-                if selected { "─" } else { " " }.repeat(width)
-            ),
-            Style::default().fg(ambient),
-        ));
+        rule.push(if selected { Span::styled(TAB_MARK.repeat(rendered_width.into()), Style::default().fg(tab_mark(ambient))) }
+            else { Span::styled("─".repeat(rendered_width.into()), line) });
     }
+    rule.push(Span::styled("─".repeat(area.right().saturating_sub(x).into()), line));
 
     frame.render_widget(
         Paragraph::new(vec![Line::from(labels), Line::from(rule)]),
@@ -600,7 +572,7 @@ fn render_tab_set(frame: &mut Frame, open: Tab, area: Rect, ambient: Color, mous
 /// Returns its length in rows.
 pub(super) fn render_related(frame: &mut Frame, now: &NowPlaying, area: Rect, ambient: Color) -> usize {
     related::render(frame, now, area, ambient, &mut Tiles {
-        shape: CardShape::Tile, art: &ArtCache::default(), wanted: &mut Vec::new(), images: None,
+        shape: CardShape::Tile, art: &ArtCache::default(), wanted: &mut Vec::new(),
     }, &mut MouseMap::default())
 }
 

@@ -553,11 +553,11 @@ fn post_web(http: &Http, extra: Value) -> Result<Value> {
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(serde_json::to_vec(&body)?);
 
-    let (status, raw) = http.send(request)?;
+    let (status, page) = http.read_page(request, &[])?;
     if !(200..300).contains(&status) {
         bail!("YouTube refused the request: HTTP {status}");
     }
-    Ok(serde_json::from_slice(&raw)?)
+    page
 }
 
 /// The queue's name: "Let It Happen Mix", or the playlist it was started from.

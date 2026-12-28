@@ -489,6 +489,31 @@ mod tests {
         app.listening_history.rows.iter().map(|play| play.title.as_str()).collect()
     }
 
+    /// An album row is drawn under its first song's cover, and must not take
+    /// that song's play mark with it.
+    #[test]
+    fn only_songs_are_marked_as_playing_offline() {
+        let mut app = offline_app();
+        let mut song = crate::app::testing::scenarios::track(0);
+        song.id = "Echo".into();
+        app.now = Some(crate::app::NowPlaying::new(&song));
+        let play = crate::terminal::navigation::current().play();
+        let marked = |app: &mut App, title: &str| {
+            let mut mouse = crate::ui::MouseMap::default();
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 50)).unwrap();
+            terminal.draw(|frame| crate::ui::render(frame, app, &mut mouse)).unwrap();
+            let rows: Vec<String> = terminal.backend().buffer().content.chunks(80)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect()).collect();
+            let row = rows.iter().find(|row| row.contains(title) && row.contains('░')).unwrap_or_else(|| panic!("{rows:#?}"));
+            row.trim_start_matches([' ', '▌']).starts_with(play)
+        };
+        assert!(marked(&mut app, "Echo"));
+        press(&mut app, KeyCode::Char('o'));
+        press(&mut app, KeyCode::Char('o'));
+        assert!(app.listening_history.album_list().is_some());
+        assert!(!marked(&mut app, "Night"));
+    }
+
     #[test]
     fn offline_music_sorts_by_title_artist_album_and_newest() {
         let mut app = offline_app();

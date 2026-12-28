@@ -391,7 +391,7 @@ fn footer(full: &str, compact: &str, width: usize) -> String {
 mod tests {
     use super::*;
     use crate::app::controls::preferences::{Choice, ChoiceValue, Setting};
-    use crate::runtime::config::ImageRenderer;
+    use crate::runtime::config::CoverStyle;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -404,7 +404,6 @@ mod tests {
                 "Off",
                 "From the cover",
                 "Artwork",
-                "Automatic",
                 "Original",
                 "On",
                 "Off",
@@ -434,19 +433,17 @@ mod tests {
 
     fn picker() -> Picker {
         Picker {
-            setting: Setting::Renderer,
+            setting: Setting::Cover,
             selected: 1,
             choices: [
-                ImageRenderer::Automatic,
-                ImageRenderer::PixelArt,
-                ImageRenderer::Kitty,
-                ImageRenderer::Sixel,
+                CoverStyle::Pixel,
+                CoverStyle::ColoredAscii,
             ]
             .into_iter()
             .enumerate()
-            .map(|(i, renderer)| Choice {
-                label: crate::app::controls::preferences::renderer_label(renderer).into(),
-                value: ChoiceValue::Renderer(renderer),
+            .map(|(i, style)| Choice {
+                label: crate::app::controls::preferences::cover_label(style).into(),
+                value: ChoiceValue::Cover(style),
                 current: i == 0,
             })
             .collect(),
@@ -498,7 +495,6 @@ mod tests {
             "Precision volume",
             "Download folder",
             "Cover style",
-            "Artwork display",
             "Discord presence",
             "Keep tray icon visible",
             "Click tray icon to pause / resume",
@@ -590,13 +586,10 @@ mod tests {
         let (buf, mouse) = drawn(&state, 80, 24);
         let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
         assert!(
-            text.contains("Automatic")
-                && text.contains("Terminal cells")
-                && text.contains("Kitty images")
-                && text.contains("SIXEL images")
+            text.contains("Artwork") && text.contains("Colored text")
         );
         assert_eq!(text.matches("Current").count(), 1);
-        for index in 0..4 {
+        for index in 0..2 {
             let area = mouse
                 .targets
                 .iter()
@@ -652,7 +645,7 @@ mod tests {
     fn preview_settings() {
         for (width, height) in [(100, 36), (48, 18)] {
             let state = State {
-                selected: Setting::Renderer.index(),
+                selected: Setting::Cover.index(),
                 ..Default::default()
             };
             let (buf, _) = drawn(&state, width, height);

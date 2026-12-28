@@ -7,16 +7,15 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, Paragraph};
 
-use crate::app::{App, CardShape, CoverSize, ImageSource, MouseAction, Panel, PlannedImage};
-use crate::terminal::graphics::Graphics;
+use crate::app::{App, CardShape, CoverSize, MouseAction, Panel};
 use crate::source::catalog::artist::{ArtistPage, ArtistSong};
 use crate::source::cover::Cover;
 use crate::source::catalog::home::Shelf;
 use crate::ui::{paging, shell};
 use crate::ui::artwork::render_cover;
-use crate::ui::cards::{ShelfCursor, Tiles, card_size, plan_tile_image, render_shelf, shelf_card_rect};
+use crate::ui::cards::{ShelfCursor, Tiles, card_size, render_shelf, shelf_card_rect};
 use crate::ui::mouse::{MouseMap, MouseTarget};
-use crate::ui::palette::{ambient, highlight};
+use crate::ui::palette::{ambient, row_detail, row_edge, row_title};
 use crate::ui::player::waiting_on;
 use crate::ui::text::{bounded_wrap, cell, clock, display_width, focused_cell, truncate};
 
@@ -24,14 +23,14 @@ use super::results::{ALBUM_WIDTH, DURATION_WIDTH};
 
 pub(in crate::ui) const ARTIST_TOP_SONG_ROWS: u16 = 5;
 
+/// The edge or play mark that leads a song, and the space after it.
+const MARKER_WIDTH: usize = 2;
+
 pub(in crate::ui) fn render_artist(frame: &mut Frame, app: &mut App, area: Rect, mouse: &mut MouseMap) {
     let inner = shell::inset(area);
 
     let accent = ambient(app);
-    let use_images = app.protocol_images() && !app.overlay.is_open() && app.menu().is_none();
-    let graphics = app.graphics;
     let art = &app.art;
-    let images = &mut app.images;
     let mut wanted = Vec::new();
     {
         let Some(view) = app.artist.as_mut() else {
@@ -67,8 +66,9 @@ pub(in crate::ui) fn render_artist(frame: &mut Frame, app: &mut App, area: Rect,
         };
 
         let header_height = artist_header_height(inner.height);
-        let [header, content] =
-            Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(inner);
+        let [header, _, content] = Layout::vertical([
+            Constraint::Length(header_height), Constraint::Length(artist_header_gap(inner.height)), Constraint::Min(0),
+        ]).areas(inner);
         let header_art = if artist_header_art_width(header, page.art.is_some()) > 0 {
             page.art.as_ref().and_then(|url| {
                 let key = page.art_key();
@@ -84,7 +84,6 @@ pub(in crate::ui) fn render_artist(frame: &mut Frame, app: &mut App, area: Rect,
             header_art,
             header,
             accent,
-            use_images.then_some((&mut *images, graphics)),
         );
 
         let has_songs = !page.top_songs.is_empty();
@@ -116,10 +115,10 @@ pub(in crate::ui) fn render_artist(frame: &mut Frame, app: &mut App, area: Rect,
                         frame,
                         page,
                         layout.area,
-                        view.section == layout.section,
-                        view.song,
+                        (view.section == layout.section).then_some(view.song),
                         &mut view.song_offset,
                         accent,
+                        &art.playing,
                     );
                     let list = artist_song_list(layout.area);
                     render_artist_song_actions(frame, view, layout.area, accent, mouse);
@@ -150,7 +149,6 @@ pub(in crate::ui) fn render_artist(frame: &mut Frame, app: &mut App, area: Rect,
                         shape: layout.shape,
                         art,
                         wanted: &mut wanted,
-                        images: use_images.then_some((&mut *images, graphics)),
                     };
                     render_shelf(
                         frame,
@@ -190,6 +188,11 @@ pub(in crate::ui) fn artist_header_height(available: u16) -> u16 {
     }
 }
 
+/// A blank row under the header, where it costs no song or shelf its place.
+pub(in crate::ui) fn artist_header_gap(available: u16) -> u16 {
+    u16::from(available >= 24)
+}
+
 pub(in crate::ui) fn artist_header_art_width(area: Rect, has_art: bool) -> u16 {
     if has_art && area.height >= 3 && area.width >= 48 {
         (area.height * 2).min(16).min(area.width / 3)
@@ -204,7 +207,6 @@ pub(in crate::ui) fn render_artist_header(
     art: Option<&Cover>,
     area: Rect,
     accent: Color,
-    images: Option<(&mut Vec<PlannedImage>, Graphics)>,
 ) {
     if area.is_empty() {
         return;
@@ -212,21 +214,11 @@ pub(in crate::ui) fn render_artist_header(
     // Reserve the same space before and after the image arrives so loading it
     // cannot move the artist name and description between frames.
     let art_width = artist_header_art_width(area, page.art.is_some());
-    let [art_area, text_area] =
-        Layout::horizontal([Constraint::Length(art_width), Constraint::Min(0)]).areas(area);
+    let [art_area, _, text_area] = Layout::horizontal([
+        Constraint::Length(art_width), Constraint::Length(if art_width > 0 { 2 } else { 0 }), Constraint::Min(0),
+    ]).areas(area);
     if let Some(art) = art.filter(|_| art_width > 0) {
-        let planned = images.is_some_and(|(images, graphics)| {
-            plan_tile_image(
-                frame,
-                ImageSource::Card(page.art_key()),
-                art_area,
-                images,
-                graphics,
-            )
-        });
-        if !planned {
-            render_cover(frame, art, art_area, CoverSize::Full);
-        }
+        render_cover(frame, art, art_area, CoverSize::Full);
     }
 
     let mut lines = vec![Line::from(Span::styled(
@@ -245,12 +237,17 @@ pub(in crate::ui) fn render_artist_header(
         && let Some(description) = &page.description
     {
         lines.push(Line::from(""));
-        lines.extend(
-            bounded_wrap(description, text_area.width as usize)
-                .into_iter()
-                .take(text_area.height.saturating_sub(3) as usize)
-                .map(|line| Line::from(Span::styled(line, Style::default().fg(Color::DarkGray)))),
-        );
+        let mut prose = bounded_wrap(description, text_area.width as usize);
+        let room = usize::from(text_area.height.saturating_sub(3));
+        if prose.len() > room {
+            prose.truncate(room);
+            // Say that there is more, rather than stopping mid-sentence.
+            if let Some(last) = prose.last_mut() {
+                let kept = truncate(last, usize::from(text_area.width.saturating_sub(1)));
+                *last = format!("{}…", kept.trim_end_matches('…').trim_end());
+            }
+        }
+        lines.extend(prose.into_iter().map(|line| Line::from(Span::styled(line, Style::default().fg(Color::DarkGray)))));
     }
     frame.render_widget(Paragraph::new(lines), text_area);
 }
@@ -379,16 +376,17 @@ pub(in crate::ui) fn render_artist_songs(
     frame: &mut Frame,
     page: &ArtistPage,
     area: Rect,
-    focused: bool,
-    selected: usize,
+    cursor: Option<usize>,
     offset: &mut usize,
     accent: Color,
+    playing: &str,
 ) {
+    let focused = cursor.is_some();
     let [heading, _, body] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let songs = &page.top_songs;
     let list = artist_song_list(area);
     let viewport = usize::from(list.height);
-    if focused && viewport > 0 {
+    if let Some(selected) = cursor && viewport > 0 {
         if selected < *offset { *offset = selected; }
         else if selected >= *offset + viewport { *offset = selected + 1 - viewport; }
     }
@@ -420,7 +418,11 @@ pub(in crate::ui) fn render_artist_songs(
     }
 
     let width = body.width as usize;
-    let columns = artist_song_columns(width);
+    let mut columns = artist_song_columns(width);
+    if songs.iter().all(|song| song.track.duration.is_none()) {
+        // The preview usually comes without lengths. Give the title the space.
+        columns.title += std::mem::take(&mut columns.duration);
+    }
     if body.height >= 2 {
         let header = Rect::new(body.x, body.y, body.width, 1);
         frame.render_widget(Paragraph::new(artist_song_header(columns)), header);
@@ -435,7 +437,8 @@ pub(in crate::ui) fn render_artist_songs(
         .map(|(index, song)| {
             ListItem::new(artist_song_line(
                 song,
-                *offset + index == selected && focused,
+                Some(*offset + index) == cursor,
+                song.track.id == playing,
                 columns,
                 accent,
             ))
@@ -501,7 +504,7 @@ pub(in crate::ui) fn artist_song_columns(width: usize) -> ArtistSongColumns {
     let album = if width >= 72 { ALBUM_WIDTH } else { 0 };
     ArtistSongColumns {
         width,
-        title: width.saturating_sub(1 + duration + plays + album),
+        title: width.saturating_sub(MARKER_WIDTH + duration + plays + album),
         album,
         plays,
         duration,
@@ -516,7 +519,7 @@ pub(in crate::ui) fn artist_song_header(columns: ArtistSongColumns) -> Line<'sta
         .fg(Color::DarkGray)
         .add_modifier(Modifier::BOLD);
     let mut spans = vec![Span::styled(
-        format!(" {}", cell("TITLE", columns.title)),
+        truncate(&format!("  {}", cell("TITLE", columns.title)), columns.width),
         style,
     )];
     if columns.album > 0 {
@@ -537,31 +540,19 @@ pub(in crate::ui) fn artist_song_header(columns: ArtistSongColumns) -> Line<'sta
 pub(in crate::ui) fn artist_song_line(
     song: &ArtistSong,
     selected: bool,
+    playing: bool,
     columns: ArtistSongColumns,
     accent: Color,
 ) -> Line<'static> {
     if columns.width == 0 {
         return Line::default();
     }
-    let style = if selected {
-        highlight(accent)
-    } else {
-        Style::default()
-    };
-    let dim = |colour| {
-        if selected {
-            style
-        } else {
-            Style::default().fg(colour)
-        }
-    };
-    let mut spans = vec![Span::styled(
-        format!(
-            " {}",
-            focused_cell(&song.track.title, columns.title, selected)
-        ),
-        style,
-    )];
+    let style = row_title(selected, playing, accent);
+    let dim = |colour| row_detail(selected, colour);
+    let mut spans = vec![if playing { Span::styled(symbols().play(), style) } else { row_edge(selected, accent) }];
+    if columns.width >= MARKER_WIDTH {
+        spans.push(Span::styled(format!(" {}", focused_cell(&song.track.title, columns.title, selected)), style));
+    }
     if columns.album > 0 {
         spans.push(Span::styled(
             cell(song.track.album.as_deref().unwrap_or(""), columns.album),

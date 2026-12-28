@@ -121,9 +121,9 @@ mod tests {
     #[test]
     fn newer_browsing_supersedes_pending_and_running_reads() {
         let inbox = Inbox::new(Kind::Browse);
-        inbox.send(Request::Cover{id:"old".into(), artwork_url:None, edge:128}).unwrap();
+        inbox.send(Request::Cover{id:"old".into(), artwork_url:None}).unwrap();
         let running = inbox.recv().unwrap();
-        for n in 0..100 { inbox.send(Request::Cover{id:n.to_string(), artwork_url:None, edge:128}).unwrap(); }
+        for n in 0..100 { inbox.send(Request::Cover{id:n.to_string(), artwork_url:None}).unwrap(); }
         assert!(!running.cancel.unwrap().active());
         assert_eq!(inbox.pending.lock().unwrap().len(),1);
         assert!(matches!(inbox.recv().unwrap().request,Request::Cover{id,..} if id=="99"));
@@ -147,7 +147,7 @@ mod tests {
         for page in 0..100 {
             let keys: Vec<_> = (0..20).map(|n| format!("{page}-{n}")).collect();
             inbox.visible_art(keys.iter().cloned());
-            for key in keys { inbox.send(Request::Art { key, url:"fixture".into(), edge:64 }).unwrap(); }
+            for key in keys { inbox.send(Request::Art { key, url:"fixture".into() }).unwrap(); }
             assert_eq!(inbox.pending.lock().unwrap().len(), 20);
         }
         assert!(matches!(inbox.recv().unwrap().request, Request::Art{key,..} if key=="99-19"));

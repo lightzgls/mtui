@@ -1,22 +1,23 @@
 //! Shared artwork cards and shelf geometry.
 
 use ratatui::Frame;
-use ratatui::buffer::CellDiffOption;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::{CardShape, ImageBound, ImagePlan, ImageSource, PlannedImage};
+use crate::terminal::navigation::{Icon, current as symbols};
+
+use crate::app::CardShape;
 use crate::terminal::graphics::art::ArtCache;
-use crate::terminal::graphics::Graphics;
 use crate::source::ArtistRef;
 use crate::source::cover::Cover;
 use crate::source::catalog::home::{Card, Shelf};
 
-use super::{pages::home, paging};
+use super::{pages::home, paging, shell};
 use super::artwork::{cell_pixels, square_columns};
+use super::palette::ACCENT;
 use super::text::{clock, display_width, focused_text, truncate};
 
 /// Card geometry on the landing page, borders included, per shape.
@@ -138,9 +139,6 @@ pub(super) struct Tiles<'a> {
     /// Key and optional URL of every visible picture. Cached URL-less duplicates
     /// still keep their shared key recent; only real misses need the URL.
     pub(super) wanted: &'a mut Vec<(String, Option<String>)>,
-    /// Protocol images are planned only for visible artwork. Unchanged
-    /// placements are retained so navigation does not re-encode every sleeve.
-    pub(super) images: Option<(&'a mut Vec<PlannedImage>, Graphics)>,
 }
 
 /// Where the cursor stands in one shelf, as far as that shelf needs to know.
@@ -200,7 +198,7 @@ pub(super) fn heading_line(shelf: &Shelf, cursor: ShelfCursor, width: usize) -> 
 
     let (marker, title_style) = if cursor.focused {
         (
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(ACCENT),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
@@ -328,7 +326,7 @@ pub(super) fn render_card_artist_link(frame: &mut Frame, card: &Card, area: Rect
     if text.height < 2 { return Vec::new(); }
     let room = text.width.saturating_sub(1);
     let start = if tiles.shape == CardShape::Text {
-        let badge_width = badge_spans(card, Color::Reset).iter().map(|span| display_width(&span.content)).sum::<usize>() as u16;
+        let badge_width = badge_spans(card).iter().map(|span| display_width(&span.content)).sum::<usize>() as u16;
         if room <= badge_width + 3 { return Vec::new(); }
         1 + badge_width + 3
     } else { 1 };
@@ -352,17 +350,7 @@ pub(super) fn render_card_artist_link(frame: &mut Frame, card: &Card, area: Rect
 fn draw_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: &mut Tiles, show_download: bool) -> Option<Rect> {
     let shape = tiles.shape;
     let art_key = card.art_key().to_string();
-    let picture_cols = |rows: u16| {
-        tiles
-            .images
-            .as_ref()
-            .map_or_else(|| square_columns(rows, cell_pixels()), |(_, graphics)| {
-                let (cell_w, cell_h) = (u32::from(graphics.cell.0), u32::from(graphics.cell.1));
-                ((u32::from(rows) * cell_h + cell_w / 2) / cell_w)
-                    .max(1)
-                    .min(u32::from(u16::MAX)) as u16
-            })
-    };
+    let picture_cols = |rows: u16| square_columns(rows, cell_pixels());
     let art = tiles.art.get(&art_key);
     if art.is_some() || card.art.is_some() {
         tiles.wanted.push((art_key.clone(), card.art.clone()));
@@ -381,7 +369,7 @@ fn draw_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: 
     // is obvious without turning every item into a separate framed panel.
     if selected {
         frame.render_widget(
-            Block::default().style(Style::default().bg(Color::from_u32(0x001d_1d1d))),
+            Block::default().style(Style::default().bg(shell::SELECTED)),
             area,
         );
     }
@@ -418,12 +406,10 @@ fn draw_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: 
             render_tile(
                 frame,
                 art,
-                &art_key,
                 Rect {
                     width: cols,
                     ..inner
                 },
-                &mut tiles.images,
             );
             Rect {
                 x: inner.x + cols + 1,
@@ -435,23 +421,22 @@ fn draw_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: 
         // and the arithmetic that centres a square sleeve over three rows of
         // text is the same either way.
         CardShape::Poster | CardShape::Gallery => {
-            let gap = u16::from(shape == CardShape::Gallery);
+            let gap = 1;
             let rows = inner.height.saturating_sub(CARD_TEXT_ROWS + gap);
             let cols = picture_cols(rows).min(inner.width);
             render_tile(
                 frame,
                 art,
-                &art_key,
                 Rect {
                     // Centred: a card stretched wider than its nominal width
                     // must not leave its sleeve pinned to the left edge with a
-                    // hole beside it.
-                    x: inner.x + (inner.width - cols) / 2,
+                    // hole beside it. At its nominal width it starts where the
+                    // words under it do.
+                    x: inner.x + ((inner.width - cols) / 2).max(1).min(inner.width - cols),
                     width: cols,
                     height: rows,
                     ..inner
                 },
-                &mut tiles.images,
             );
             Rect {
                 y: inner.y + rows + gap,
@@ -464,8 +449,13 @@ fn draw_card(frame: &mut Frame, card: &Card, area: Rect, selected: bool, tiles: 
     if text.width == 0 || text.height == 0 {
         return None;
     }
-    let mut lines = card_lines(card, text.width as usize, selected, accent, shape);
-    if show_download && card.is_playable() && tiles.art.downloaded.contains(&art_key)
+    let mut lines = card_lines(card, text.width as usize, selected, shape);
+    if card.is_playable() && art_key == tiles.art.playing {
+        let playing = symbols().label(Icon::Playing, "Playing");
+        if let Some(badge) = lines.last_mut() {
+            *badge = Line::from(Span::styled(format!(" {playing}"), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)));
+        }
+    } else if show_download && card.is_playable() && tiles.art.downloaded.contains(&art_key)
         && let Some(badge) = lines.last_mut()
     {
         *badge = Line::from(Span::styled(" Downloaded", Style::default().fg(accent)));
@@ -482,7 +472,6 @@ pub(super) fn card_lines(
     card: &Card,
     width: usize,
     selected: bool,
-    accent: Color,
     shape: CardShape,
 ) -> Vec<Line<'static>> {
     let title = if selected {
@@ -501,7 +490,7 @@ pub(super) fn card_lines(
     ])];
 
     let detail = card.detail();
-    let badge = badge_spans(card, accent);
+    let badge = badge_spans(card);
     let badge_width: usize = badge.iter().map(|span| display_width(&span.content)).sum();
 
     if shape == CardShape::Text {
@@ -573,37 +562,13 @@ pub(super) fn detail_spans(detail: &str, room: usize) -> Vec<Span<'static>> {
 
 /// The badge under a card: what it is, and how long it runs when that is known.
 ///
-/// Kept as quiet metadata rather than a filled chip. Artwork and the active
-/// rail already supply colour; repeating a colored component on every card
-/// makes the shelf harder to scan.
-pub(super) fn badge_spans(card: &Card, accent: Color) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    // The clock is the actionable metadata and is never sacrificed to the tag
-    // on a narrow tile.
-    if let Some(duration) = card.duration {
-        spans.push(Span::styled(
-            format!("{} ", clock(duration)),
-            Style::default().fg(Color::Gray),
-        ));
-    }
-    if let Some(kind) = card.kind() {
-        spans.push(Span::styled(
-            kind.to_lowercase(),
-            Style::default().fg(accent),
-        ));
-    }
-    // If metadata is absent, say what Enter does. Symbols remain optional.
-    if spans.is_empty() {
-        spans.push(Span::styled(
-            if card.is_playable() {
-                crate::terminal::navigation::current().label(crate::terminal::navigation::Icon::Playing, "play")
-            } else {
-                crate::terminal::navigation::current().label(crate::terminal::navigation::Icon::Menu, "open")
-            },
-            Style::default().fg(Color::DarkGray),
-        ));
-    }
-    spans
+/// The same words as in search, in one quiet color. Artwork and the active rail
+/// already supply colour; repeating a colored component on every card makes the
+/// shelf harder to scan.
+pub(super) fn badge_spans(card: &Card) -> Vec<Span<'static>> {
+    let words = [Some(card.type_name().to_owned()), card.duration.map(clock)];
+    let words = words.into_iter().flatten().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" · ");
+    vec![Span::styled(words, Style::default().fg(Color::DarkGray))]
 }
 
 /// Draws a sleeve into exactly `area`, filling it corner to corner.
@@ -614,35 +579,7 @@ pub(super) fn badge_spans(card: &Card, accent: Color) -> Vec<Span<'static>> {
 /// twelve tiles of different shapes with different amounts of dead space around
 /// them is not a grid. So a 16:9 video thumbnail loses its sides here and every
 /// tile is the same square.
-///
-/// Both Kitty and SIXEL can paint these tiles. The universal fallback is made
-/// of half-blocks; protocol pixels are retained until their placement changes.
-pub(super) fn render_tile(
-    frame: &mut Frame,
-    art: Option<&Cover>,
-    key: &str,
-    area: Rect,
-    images: &mut Option<(&mut Vec<PlannedImage>, Graphics)>,
-) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    if art.is_some()
-        && let Some((images, graphics)) = images.as_mut()
-        && plan_tile_image(
-            frame,
-            ImageSource::Card(key.to_string()),
-            area,
-            images,
-            *graphics,
-        )
-    {
-        return;
-    }
-    render_tile_blocks(frame, art, area);
-}
-
-pub(super) fn render_tile_blocks(frame: &mut Frame, art: Option<&Cover>, area: Rect) {
+pub(super) fn render_tile(frame: &mut Frame, art: Option<&Cover>, area: Rect) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -684,52 +621,6 @@ pub(super) fn render_tile_blocks(frame: &mut Frame, art: Option<&Cover>, area: R
         .collect();
 
     frame.render_widget(Paragraph::new(lines), area);
-}
-
-pub(super) fn plan_tile_image(
-    frame: &mut Frame,
-    source: ImageSource,
-    area: Rect,
-    images: &mut Vec<PlannedImage>,
-    graphics: Graphics,
-) -> bool {
-    if area.width == 0 || area.height == 0 {
-        return false;
-    }
-    let (cell_w, cell_h) = graphics.cell;
-    let (pixel_w, pixel_h) = (
-        u32::from(area.width) * u32::from(cell_w),
-        u32::from(area.height) * u32::from(cell_h),
-    );
-    let (cols, rows, bound) = if pixel_w > pixel_h {
-        let cols = ((pixel_h + u32::from(cell_w) / 2) / u32::from(cell_w))
-            .max(1)
-            .min(u32::from(area.width)) as u16;
-        (cols, area.height, ImageBound::Rows(area.height))
-    } else {
-        let rows = ((pixel_w + u32::from(cell_h) / 2) / u32::from(cell_h))
-            .max(1)
-            .min(u32::from(area.height)) as u16;
-        (area.width, rows, ImageBound::Columns(area.width))
-    };
-    let col = area.x + (area.width - cols) / 2;
-    let row = area.y + (area.height - rows) / 2;
-    for y in row..row + rows {
-        for x in col..col + cols {
-            frame.buffer_mut()[(x, y)].set_diff_option(CellDiffOption::Skip);
-        }
-    }
-    images.push(PlannedImage {
-        source,
-        plan: ImagePlan {
-            col,
-            row,
-            width: cols * cell_w,
-            height: rows * cell_h,
-            bound,
-        },
-    });
-    true
 }
 
 /// The window of a cover that fills a tile without distorting it: the largest
