@@ -1,21 +1,21 @@
 # MTUI downloads and visitors
 
-**304** app downloads so far. Last updated 2027-01-01 (UTC).
+**313** app downloads so far. Last updated 2027-01-02 (UTC).
 
 | Period | New downloads |
 |---|---:|
-| Last day | +0 |
+| Last day | +9 |
 | Last 7 days | +28 |
 | Last 30 days | not enough history yet |
 
-**139** views of the repository page since 2026-12-11, the first day GitHub still had when this log began.
+**147** views of the repository page since 2026-12-11, the first day GitHub still had when this log began.
 
-**21** people opened the repository page in the last 14 days, 114 times in total. **150** cloned it.
+**22** people opened the repository page in the last 14 days, 122 times in total. **149** cloned it.
 Day by day: [visitors.csv](visitors.csv).
 
 | Version | Downloads |
 |---|---:|
-| v0.13.2 | 11 |
+| v0.13.2 | 20 |
 | v0.13.1 | 8 |
 | v0.13.0 | 12 |
 | v0.12.0 | 28 |
